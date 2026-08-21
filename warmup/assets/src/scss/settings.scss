@@ -1,0 +1,23 @@
+// must be first
+@use "partials/variables";
+
+// modules
+@use "partials/code";
+@use "partials/components";
+@use "partials/header";
+@use "partials/inner-container";
+@use "partials/layout";
+@use "partials/modals";
+@use "partials/notice";
+@use "partials/panels";
+@use "partials/plugin-meta";
+@use "partials/priorities";
+@use "partials/responsive-tables";
+@use "partials/search";
+@use "partials/snackbars";
+@use "partials/tables";
+@use "partials/tabs";
+@use "partials/text";
+
+// must be last
+@use "partials/spacing";

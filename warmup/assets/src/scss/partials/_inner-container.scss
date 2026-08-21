@@ -1,0 +1,15 @@
+@use "variables" as *;
+
+@media screen and (min-width:600px) {
+    .settings-inner-container {
+        display: grid;
+        gap: $spacing-xl;
+        &.col-2 {
+
+            grid-template-columns: repeat(2, 1fr);
+        }
+        &.col-3 {
+            grid-template-columns: repeat(3, 1fr);
+        }
+    }
+}

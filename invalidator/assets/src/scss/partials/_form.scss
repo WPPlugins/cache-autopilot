@@ -1,0 +1,10 @@
+@use "variables" as *;
+
+.ekesto-settings-time-control {
+    .components-text-control__input {
+        max-width: 73px;
+        @media screen and (min-width:$breakpoint-mobile) {
+            max-width: 66px;
+        }
+    }
+}

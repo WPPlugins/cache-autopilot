@@ -1,0 +1,30 @@
+{
+    "name": "ekesto-cache-invalidator",
+    "version": "1.1.9",
+    "scripts": {
+        "start": "wp-scripts start",
+        "build": "wp-scripts build",
+        "build:free": "CACHE_AUTOPILOT_BUILD=free wp-scripts build",
+        "build:pro": "CACHE_AUTOPILOT_BUILD=pro wp-scripts build",
+        "verify-release": "php scripts/verify-release.php"
+    },
+    "devDependencies": {
+        "@wordpress/scripts": "^34.1.0",
+        "webpack-remove-empty-scripts": "^1.1.1"
+    },
+    "overrides": {
+        "minimatch": "10.2.1"
+    },
+    "dependencies": {
+        "@wordpress/api-fetch": "^7.53.0",
+        "@wordpress/components": "^39.0.0",
+        "@wordpress/data": "^10.53.0",
+        "@wordpress/dom-ready": "^4.53.0",
+        "@wordpress/element": "^8.5.0",
+        "@wordpress/html-entities": "^4.53.0",
+        "@wordpress/i18n": "^6.26.0",
+        "@wordpress/icons": "^15.4.0",
+        "@wordpress/notices": "^5.53.0",
+        "fuse.js": "^7.5.0"
+    }
+}

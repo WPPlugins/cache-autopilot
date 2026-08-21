@@ -1,0 +1,33 @@
+@use "variables" as *;
+
+body.settings_page_cache-autopilot-warmup,
+body.toplevel_page_cache-autopilot-warmup {
+    #wpcontent {
+        padding-left: 0;
+    }
+}
+
+.notice:not(.is-hidden) {
+    + #ekesto-cache-warmup-root {
+        margin-top: $spacing-md;
+    }
+}
+
+#ekesto-cache-warmup-root {
+    margin: 0;
+    * {
+        box-sizing: border-box;
+    }
+}
+
+.ekesto-settings-app {
+    display: flex;
+    flex-direction: column;
+}
+
+.ekesto-settings-panel-container {
+    display: flex;
+    flex-direction: column;
+    row-gap: $spacing-xl;
+    width: 100%;
+}

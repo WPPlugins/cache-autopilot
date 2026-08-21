@@ -1,0 +1,11 @@
+@use "variables" as *;
+
+.eci-timed-rule-container {
+    position: relative;
+}
+
+.eci-timed-rule-remove-button {
+    position: absolute;
+    top: $spacing-sm;
+    right: $spacing-sm;
+}

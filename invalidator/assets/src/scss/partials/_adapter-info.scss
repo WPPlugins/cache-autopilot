@@ -1,0 +1,22 @@
+@use "variables" as *;
+
+.eci-adapter-info {
+    display: flex;
+    justify-content: center;
+    padding: $spacing-lg;
+    background: $color-surface-muted;
+
+    p {
+        max-width: $container-max-width;
+        width: 100%;
+        margin: 0;
+        color: $color-text-secondary;
+        .has-many-tabs & {
+            max-width: $container-max-width-wide;
+        }
+    }
+
+    strong {
+        color: $color-text-primary;
+    }
+}

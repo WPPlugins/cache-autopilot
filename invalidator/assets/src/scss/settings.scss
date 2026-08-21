@@ -1,0 +1,28 @@
+// keep first
+@use "partials/variables";
+
+// modules
+@use "partials/adapter-info";
+@use "partials/access-control";
+@use "partials/code";
+@use "partials/form";
+@use "partials/header";
+@use "partials/inner-container";
+@use "partials/layout";
+@use "partials/modals";
+@use "partials/notices";
+@use "partials/plugin-meta";
+@use "partials/panels";
+@use "partials/propagation";
+@use "partials/responsive-tables";
+@use "partials/search";
+@use "partials/settings-tab";
+@use "partials/snackbars";
+@use "partials/support-debug";
+@use "partials/tables";
+@use "partials/tabs";
+@use "partials/timed";
+@use "partials/text";
+
+// keep last
+@use "partials/spacing";

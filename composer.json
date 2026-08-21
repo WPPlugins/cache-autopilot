@@ -1,0 +1,22 @@
+{
+    "name": "ekesto/cache-autopilot",
+    "description": "Cache Autopilot \u2014 single-plugin distribution bundling the Cache Invalidator (decision) and Cache Warmup (execution) engines.",
+    "type": "wordpress-plugin",
+    "license": "GPL-2.0-or-later",
+    "require": {
+        "php": ">=8.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Ekesto\\CacheAutopilot\\": [
+                "src/",
+                "src/CacheAutopilot/"
+            ],
+            "Ekesto\\CacheInvalidator\\": "src/Invalidator/",
+            "Ekesto\\CacheWarmup\\": "src/Warmup/"
+        }
+    },
+    "config": {
+        "sort-packages": true
+    }
+}

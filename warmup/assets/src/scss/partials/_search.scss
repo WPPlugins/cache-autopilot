@@ -1,0 +1,15 @@
+@use "variables" as *;
+
+.ekesto-search-container {
+    // margin: $spacing-md 0;
+    &__input {
+        border-radius: 2px !important;
+    }
+}
+
+mark.eci-search-highlight {
+    background: #fcef02;
+    color: black;
+    border-radius: 2px;
+    padding: 0;
+}
