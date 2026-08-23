@@ -93,7 +93,7 @@ export default function WarmupCapability({ options, setOptions }) {
     const strategy = probeResults?.strategy || "";
     const strategyLabel = (() => {
         if (strategy === "brotli_profile_with_fallback") {
-            return __("Brotli browser profile with standard fallback", "cache-autopilot");
+            return __("Browser-profile request with standard fallback", "cache-autopilot");
         }
         if (strategy === "standard_request_only") {
             return __("Standard WordPress HTTP request only", "cache-autopilot");
@@ -143,7 +143,7 @@ export default function WarmupCapability({ options, setOptions }) {
         <>
             <p className='ekesto-section-description'>
                 {__(
-                    "Shows the active request strategy and performance across up to 200 recent requests.",
+                    "Shows the active request strategy and performance across up to 200 recent warmup requests.",
                     "cache-autopilot",
                 )}
             </p>
@@ -175,7 +175,7 @@ export default function WarmupCapability({ options, setOptions }) {
                                     value={strategyLabel}
                                 />
                                 <ResultRow
-                                    label={__("Brotli browser profile", "cache-autopilot")}
+                                    label={__("Browser-profile request", "cache-autopilot")}
                                     value={probeResults.brotli_profile_available
                                         ? __("Available", "cache-autopilot")
                                         : __("Unavailable", "cache-autopilot")}
@@ -187,11 +187,11 @@ export default function WarmupCapability({ options, setOptions }) {
                                     />
                                 )}
                                 <ResultRow
-                                    label={__("Recent requests", "cache-autopilot")}
+                                    label={__("Recent warmup requests", "cache-autopilot")}
                                     value={String(probeResults.sample_count || 0)}
                                 />
                                 <ResultRow
-                                    label={__("Fallback rate", "cache-autopilot")}
+                                    label={__("Standard fallback rate", "cache-autopilot")}
                                     value={fallbackRate}
                                 />
                                 <ResultRow
@@ -199,16 +199,16 @@ export default function WarmupCapability({ options, setOptions }) {
                                     value={p90Effective}
                                 />
                                 <ResultRow
-                                    label={__("p90 Brotli profile (ms)", "cache-autopilot")}
+                                    label={__("p90 browser-profile request (ms)", "cache-autopilot")}
                                     value={p90Brotli}
                                 />
                                 <ResultRow
-                                    label={__("p90 fallback (ms)", "cache-autopilot")}
+                                    label={__("p90 standard fallback (ms)", "cache-autopilot")}
                                     value={p90Fallback}
                                 />
                                 {lastFallbackAt && (
                                     <ResultRow
-                                        label={__("Last fallback", "cache-autopilot")}
+                                        label={__("Last standard fallback", "cache-autopilot")}
                                         value={lastFallbackAt}
                                         text={lastFallbackReason}
                                     />

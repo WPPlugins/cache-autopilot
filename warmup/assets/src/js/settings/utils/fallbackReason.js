@@ -18,7 +18,7 @@ const humanizeBrotliProfileErrorCode = (code) => {
     if (normalized.startsWith("wordpress_http_exception:")) {
         return sprintf(
             /* translators: %s: HTTP exception details. */
-            __("The Brotli-profile request raised an exception: %s", "cache-autopilot"),
+            __("The browser-profile request raised an exception: %s", "cache-autopilot"),
             getErrorDetail(normalized, "wordpress_http_exception:"),
         );
     }
@@ -26,7 +26,7 @@ const humanizeBrotliProfileErrorCode = (code) => {
     if (normalized.startsWith("wordpress_http_error:")) {
         return sprintf(
             /* translators: %s: WordPress HTTP API error details. */
-            __("The Brotli-profile request failed: %s", "cache-autopilot"),
+            __("The browser-profile request failed: %s", "cache-autopilot"),
             getErrorDetail(normalized, "wordpress_http_error:"),
         );
     }
@@ -35,13 +35,13 @@ const humanizeBrotliProfileErrorCode = (code) => {
     case "wordpress_http_api_unavailable":
         return __("The WordPress HTTP API is unavailable.", "cache-autopilot");
     case "curl_decoding_override_unavailable":
-        return __("This cURL runtime cannot preserve the Brotli response body.", "cache-autopilot");
+        return __("This cURL runtime cannot safely handle the browser-profile response body.", "cache-autopilot");
     case "empty_url":
         return __("The target URL is empty.", "cache-autopilot");
     case "non_https_url":
         return __("The target URL is not HTTPS.", "cache-autopilot");
     case "wordpress_http_request_unsuccessful":
-        return __("Brotli-profile request returned an unsuccessful HTTP status.", "cache-autopilot");
+        return __("Browser-profile request returned an unsuccessful HTTP status.", "cache-autopilot");
     default:
         return prettifyCode(normalized);
     }
@@ -94,7 +94,7 @@ export const formatTransportUsedLabel = (transportUsed) => {
     }
 
     if (normalized === "brotli_profile") {
-        return __("Brotli browser profile (WordPress HTTP API)", "cache-autopilot");
+        return __("Browser-profile request (WordPress HTTP API)", "cache-autopilot");
     }
 
     if (normalized === "wp_remote_get") {

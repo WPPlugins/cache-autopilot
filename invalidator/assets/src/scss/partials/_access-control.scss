@@ -1,3 +1,19 @@
+.eci-access-control-search-input-container {
+    position: relative;
+    max-width: 300px;
+}
+
 .eci-access-control-user-search {
-    max-width: 350px;
+    // flex-grow: 1;
+}
+
+.eci-access-control-search-spinner {
+    position: absolute !important;
+    right: 0px;
+    top: 31px;
+    z-index: 2;
+}
+
+.eci-access-control-search-results {
+    margin-top: 0 !important;
 }

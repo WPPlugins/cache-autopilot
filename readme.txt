@@ -4,7 +4,7 @@ Tags: cache, cache purge, preload, cache clearing, performance
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.1.9
+Stable tag: 1.1.10
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -102,6 +102,10 @@ Pages cleared by Cache Autopilot are queued for background preload:
 * Support Debug Mode creates a downloadable log file for troubleshooting.
 
 = Cache Autopilot PRO =
+
+Watch the full 100-second overview, or jump straight to the [integration demos](https://youtu.be/oe0o5mSb1BY?si=3Aa3JjP7l_ZO8cdj&t=39).
+
+**The video includes examples from both Cache Autopilot Free and PRO.**
 
 https://www.youtube.com/watch?v=oe0o5mSb1BY
 
@@ -219,6 +223,13 @@ PRO adds Elementor, WooCommerce, ACF and advanced content relationships, multili
 == Changelog ==
 
 Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.
+
+= 1.1.10 =
+*Release Date 22nd August 2026*
+
+* Enhancement: Polished the settings experience with clearer user search feedback and priority controls that follow the selected WordPress admin color scheme.
+* Fix: Made warmup transport diagnostics clearer and more accurate about browser-profile requests and standard fallbacks.
+* Fix: Prevented Elementor autosaves from triggering premature cache refreshes.
 
 = 1.1.9 =
 *Release Date 14th August 2026*

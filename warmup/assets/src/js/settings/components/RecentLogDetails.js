@@ -150,23 +150,23 @@ const getFailedRowDiagnostics = (eventRow) => {
         rows.push(
             sprintf(
                 /* translators: %d: HTTP response status. */
-                __("Brotli-profile status: HTTP %d", "cache-autopilot"),
+                __("Browser-profile status: HTTP %d", "cache-autopilot"),
                 brotliCode,
             ),
         );
     } else if (brotliAttempted && brotliErrorCode !== "") {
         rows.push(
             sprintf(
-                /* translators: %s: Human-readable Brotli-profile request error. */
-                __("Brotli-profile result: %s", "cache-autopilot"),
+                /* translators: %s: Human-readable browser-profile request error. */
+                __("Browser-profile result: %s", "cache-autopilot"),
                 getBrotliProfileErrorMessage(brotliErrorCode),
             ),
         );
     } else if (brotliSkipReason !== "") {
         rows.push(
             sprintf(
-                /* translators: %s: Reason the Brotli-profile request was skipped. */
-                __("Brotli-profile attempt: skipped (%s).", "cache-autopilot"),
+                /* translators: %s: Reason the browser-profile request was skipped. */
+                __("Browser-profile attempt: skipped (%s).", "cache-autopilot"),
                 getFallbackReasonDisplay(brotliSkipReason).text || brotliSkipReason,
             ),
         );
