@@ -1,14 +1,14 @@
 <?php
 /**
  * Plugin Name: Cache Autopilot
- * Description: Cache Autopilot understands what's connected — it purges the right pages, then preloads them safely in the background.
+ * Description: Keeps WordPress cache fresh by purging affected pages, then preloading them safely in the background.
  * Requires at least: 6.5
  * Requires PHP: 8.0
  * License: GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  * Author: ekesto
  * Author URI: https://ekesto.com
- * Version: 1.1.10
+ * Version: 1.1.11
  * Text Domain: cache-autopilot
  * Domain Path: /languages
  */

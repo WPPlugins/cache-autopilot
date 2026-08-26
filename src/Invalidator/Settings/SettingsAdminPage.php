@@ -67,8 +67,7 @@ final class SettingsAdminPage
             'read',
             Settings::SETTINGS_PAGE_SLUG,
             [$this, 'renderPage'],
-            'none',
-            PHP_INT_MAX
+            'none'
         );
         $this->pageHook = is_string($hook) && $hook !== '' ? $hook : null;
     }

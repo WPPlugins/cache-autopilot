@@ -34,6 +34,7 @@ import {
 } from "./utils/sitemap";
 import { buildCleanPayload, tabKeysMap } from "./utils/payload";
 import { hasDirtyOptions } from "./utils/dirty-state";
+import { createModeRequestCoordinator } from "./utils/mode-request-coordinator";
 
 const OPTION_KEY = "ekesto_cache_warmup";
 
@@ -96,7 +97,10 @@ export default function App() {
         logsOverflow: 0,
         logsTruncated: false,
     });
-    const recentLogsRequestRef = useRef(null);
+    const recentLogsRequestCoordinatorRef = useRef(null);
+    if (recentLogsRequestCoordinatorRef.current === null) {
+        recentLogsRequestCoordinatorRef.current = createModeRequestCoordinator("default");
+    }
     const [logsTimezone, setLogsTimezone] = useState("UTC");
     const [logsTimezoneLoaded, setLogsTimezoneLoaded] = useState(false);
     const logsTimezoneRequestRef = useRef(null);
@@ -375,7 +379,7 @@ export default function App() {
 
     const fetchRecentLogs = useCallback(async ({
         force = false,
-        mode = recentLogsMode,
+        mode = recentLogsRequestCoordinatorRef.current.getSelectedMode(),
         surfaceError = true,
         ensureFresh = false,
         showLoading = true,
@@ -386,78 +390,64 @@ export default function App() {
             return [];
         }
 
-        if (recentLogsRequestRef.current) {
-            if (force && ensureFresh) {
-                try {
-                    await recentLogsRequestRef.current;
-                } catch {
-                    // Ignore stale request errors; proceed with an immediate refetch.
-                }
-            } else {
-                return recentLogsRequestRef.current;
-            }
-        }
-
-        if (recentLogsRequestRef.current) {
-            return recentLogsRequestRef.current;
-        }
-
-        if (showLoading) {
-            setRecentLogsLoading(true);
-            setRecentLogsError(null);
-        }
-
-        const startedAt = nowMs();
-        const path = normalizedMode === "all"
-            ? `${RECENT_LOGS_PATH}?all=1`
-            : RECENT_LOGS_PATH;
-
-        const request = apiFetch({ path })
-            .then((response) => {
-                const logs = Array.isArray(response?.logs) ? response.logs : [];
-                const logsTotal = parseNonNegativeInt(response?.logs_total, logs.length);
-                const logsShown = parseNonNegativeInt(response?.logs_shown, logs.length);
-                const logsOverflow = parseNonNegativeInt(
-                    response?.logs_overflow,
-                    Math.max(0, logsTotal - logsShown),
-                );
-                const logsTruncated = response?.logs_truncated === true;
-
-                setRecentLogs(logs);
-                setRecentLogsLoaded(true);
-                setRecentLogsMode(normalizedMode);
-                setRecentLogsMeta({
-                    logsTotal,
-                    logsShown,
-                    logsOverflow,
-                    logsTruncated,
-                });
-
-                logTiming("GET /logs", startedAt, {
-                    count: logs.length,
-                    mode: normalizedMode,
-                    total: logsTotal,
-                    overflow: logsOverflow,
-                    truncated: logsTruncated,
-                });
-
-                return logs;
-            })
-            .catch((error) => {
-                if (surfaceError) {
-                    setRecentLogsError(error?.message || __("Failed to load recent runs.", "cache-autopilot"));
-                }
-                throw error;
-            })
-            .finally(() => {
+        return recentLogsRequestCoordinatorRef.current.run(
+            normalizedMode,
+            () => {
                 if (showLoading) {
-                    setRecentLogsLoading(false);
+                    setRecentLogsLoading(true);
+                    setRecentLogsError(null);
                 }
-                recentLogsRequestRef.current = null;
-            });
 
-        recentLogsRequestRef.current = request;
-        return request;
+                const startedAt = nowMs();
+                const path = normalizedMode === "all"
+                    ? `${RECENT_LOGS_PATH}?all=1`
+                    : RECENT_LOGS_PATH;
+
+                return apiFetch({ path })
+                    .then((response) => {
+                        const logs = Array.isArray(response?.logs) ? response.logs : [];
+                        const logsTotal = parseNonNegativeInt(response?.logs_total, logs.length);
+                        const logsShown = parseNonNegativeInt(response?.logs_shown, logs.length);
+                        const logsOverflow = parseNonNegativeInt(
+                            response?.logs_overflow,
+                            Math.max(0, logsTotal - logsShown),
+                        );
+                        const logsTruncated = response?.logs_truncated === true;
+
+                        setRecentLogs(logs);
+                        setRecentLogsLoaded(true);
+                        setRecentLogsMode(normalizedMode);
+                        setRecentLogsMeta({
+                            logsTotal,
+                            logsShown,
+                            logsOverflow,
+                            logsTruncated,
+                        });
+
+                        logTiming("GET /logs", startedAt, {
+                            count: logs.length,
+                            mode: normalizedMode,
+                            total: logsTotal,
+                            overflow: logsOverflow,
+                            truncated: logsTruncated,
+                        });
+
+                        return logs;
+                    })
+                    .catch((error) => {
+                        if (surfaceError) {
+                            setRecentLogsError(error?.message || __("Failed to load recent runs.", "cache-autopilot"));
+                        }
+                        throw error;
+                    })
+                    .finally(() => {
+                        if (showLoading) {
+                            setRecentLogsLoading(false);
+                        }
+                    });
+            },
+            { ensureFresh: force && ensureFresh },
+        );
     }, [recentLogsLoaded, recentLogsMode]);
 
     const fetchLogsTimezone = useCallback(async ({ force = false } = {}) => {

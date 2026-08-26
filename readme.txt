@@ -4,27 +4,58 @@ Tags: cache, cache purge, preload, cache clearing, performance
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.1.10
+Stable tag: 1.1.11
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Cache Autopilot understands what's connected — it purges the right pages, then preloads them safely in the background.
+Keeps WordPress cache fresh by purging affected pages, then preloading them safely in the background.
 
 == Description ==
 
-WordPress cache plugins are excellent at what they do: storing and serving pages fast. When content changes, deciding what to purge gets harder once the same content appears in archives, Query Loops, synced patterns, shared templates, or other pages across the site.
+**Stop clearing the entire cache just because one thing changed.**
 
-Without knowing those connections, the safe choices are often either narrow — purge the page that changed — or broad — flush the entire cache. The first can leave related pages stale. The second works, but turns more of the site into a cold cache than necessary.
+Update content, and Cache Autopilot determines which frontend pages should refresh — then purges and preloads them in the background while keeping unaffected pages cached where possible.
 
-Cache Autopilot works alongside your existing cache plugin and adds that missing context. It figures out which frontend pages are affected and coordinates a targeted cache refresh: the cache plugin purges those URLs, then Cache Autopilot safely preloads them in the background.
+That means:
 
-That means fewer manual full-cache purges, fewer stale-page surprises, and less cold-cache traffic.
+* **Fewer stale-page surprises** — shared content refreshes where it actually appears.
+* **Fewer manual cache clears** — no chasing individual URLs or flushing the entire cache just to be safe.
+* **Less cold-cache traffic** — unaffected pages can stay cached while purged pages are preloaded automatically.
+* **Less client guesswork** — set the rules once; future publishing is handled without extra steps.
 
-= Requirements =
+= Where this matters =
 
-Cache Autopilot requires an active, supported cache plugin with URL-level purging.
+Cache plugins are excellent at storing and serving pages fast. What they can't always see is *where else* your content shows up — so a single change can leave related pages stale.
 
-Currently supported cache plugins:
+Common examples:
+
+* A post appears in a **Query Loop** on a *non-archive* page.
+* A **synced pattern** is reused across multiple pages.
+* A **shortcode** outputs shared content across several pages.
+* A **custom block** pulls in content from another source.
+* A **form** is embedded on multiple pages.
+* A **widget** or WordPress option changes output across pages WordPress does not explicitly connect.
+
+Cache Autopilot resolves those affected frontend pages and asks your cache plugin to purge the corresponding URLs. If it cannot safely determine every affected page, it can fall back more broadly rather than risk stale content.
+
+= Built for handover =
+
+Configure it once, then hand the site off. Your client publishes normally, and Cache Autopilot handles the resolution in the background — no chasing URLs, no manual cache clearing as a routine step.
+
+= What you get with the free version =
+
+* **Zero-config Gutenberg & block theme support** — synced patterns, template parts, templates, Navigation and global styles.
+* **Classic theme support** — standard content works normally; custom layouts can be mapped through targeting and developer filters.
+* **Zero-config form plugin support** — refresh pages using a changed form from a supported plugin.
+* **Manual targeting** — explicitly choose which pages should refresh for selected content changes.
+* **Developer filters** — map post, option, widget/sidebar and meta changes to the right pages.
+* **Paced background preload** — automatically preload purged pages without hammering the server.
+
+The documentation includes ready-to-use filter examples for mapping custom changes to specific pages, post types or the whole site — without building your own cache-purge logic.
+
+= Supported cache plugins =
+
+Cache Autopilot currently works with:
 
 * [LiteSpeed Cache](https://wordpress.org/plugins/litespeed-cache/) (Free)
 * [Cache Enabler](https://wordpress.org/plugins/cache-enabler/) (Free)
@@ -32,20 +63,20 @@ Currently supported cache plugins:
 * [FlyingPress](https://flyingpress.com/)
 * [WP Rocket](https://wp-rocket.me/)
 
-Some widely used cache plugins are not listed because they do not expose reliable URL-level purge APIs. Read [full explanation](https://wpcacheautopilot.com/docs/supported-integrations/#cache-adapters).
+Support depends on reliable URL-level purging. Some widely used cache plugins are not listed because they do not expose a suitable URL-level purge API.
 
-Before installing, check the [full requirements](https://wpcacheautopilot.com/docs/getting-started/#requirements).
+[Read the full cache adapter explanation](https://wpcacheautopilot.com/docs/supported-integrations/#cache-adapters).
 
 = How it works =
 
 1. Something changes — a post update, synced pattern edit, option or widget change, form update, or structural site edit.
-2. Cache Autopilot resolves which frontend pages are affected by that change.
-3. It purges those pages through your supported cache plugin.
-4. The purged pages are queued for safe background preload, paced to avoid server spikes.
+2. Cache Autopilot resolves which frontend pages are affected.
+3. Your supported cache plugin purges those URLs.
+4. Cache Autopilot queues them for safe, paced background preload.
 
 Resolution happens automatically for standard content and block themes. Custom layouts, classic themes, and advanced setups can be extended through settings and developer filters.
 
-= What the free version includes =
+= Free features in detail =
 
 **Block theme / Site Editor support — zero configuration**
 
@@ -71,7 +102,6 @@ Settings and developer filters let you define which pages refresh when that cont
 * [Option changes](https://wpcacheautopilot.com/docs/developer-reference/#filter-ekesto_ci_option_triggers) — refresh selected pages when specific WordPress options change.
 * [Widget/sidebar changes](https://wpcacheautopilot.com/docs/developer-reference/#filter-ekesto_ci_widget_selectors) — map widget areas or Classic theme templates to the pages that use them.
 * [Meta changes](https://wpcacheautopilot.com/docs/developer-reference/#filter-ekesto_ci_meta_change_post_types) — catch selected custom field updates from imports or integrations.
-* Custom hooks — connect project-specific workflows to targeted page refreshes.
 
 View [developer reference](https://wpcacheautopilot.com/docs/developer-reference/).
 
@@ -87,7 +117,7 @@ When a supported form is updated, Cache Autopilot finds pages embedding the chan
 
 View [Supported form plugins](https://wpcacheautopilot.com/docs/supported-integrations/#form-plugins-compatibility).
 
-**Background preload — Cache Warmup**
+**Background cache preload**
 
 Pages cleared by Cache Autopilot are queued for background preload:
 
@@ -105,7 +135,7 @@ Pages cleared by Cache Autopilot are queued for background preload:
 
 Watch the full 100-second overview, or jump straight to the [integration demos](https://youtu.be/oe0o5mSb1BY?si=3Aa3JjP7l_ZO8cdj&t=39).
 
-**The video includes examples from both Cache Autopilot Free and PRO.**
+*The video includes examples from both Cache Autopilot Free and PRO.*
 
 https://www.youtube.com/watch?v=oe0o5mSb1BY
 
@@ -165,7 +195,7 @@ More details on [how to get started](https://wpcacheautopilot.com/docs/getting-s
 
 = Is Cache Autopilot a WordPress caching plugin? =
 
-No. Your cache plugin still stores and serves cached pages. Cache Autopilot decides which URLs need to be purged after a change, then queues them for background preload.
+No — and you still need one. Your cache plugin stores and serves cached pages. Cache Autopilot adds the missing context: it determines which pages are affected by a change, asks your cache plugin to purge those URLs, and preloads them in the background.
 
 = Which WordPress cache plugins are supported? =
 
@@ -179,7 +209,7 @@ Usually not. Cache Autopilot targets affected pages where possible. A full purge
 
 = Why does my WordPress site still show old content after an update? =
 
-Cache plugins know how to store, serve, and purge cached pages efficiently, but they cannot always know everywhere changed content is reused — such as archives, Query Loops, synced patterns, templates, or custom pages.
+Cache plugins know how to store, serve, and purge cached pages efficiently, but they cannot always know everywhere changed content is reused — such as non-archive pages, Query Loops, shortcodes, synced patterns, template parts or templates.
 
 Cache Autopilot adds that context and tells your cache plugin which affected URLs to purge.
 
@@ -224,17 +254,23 @@ PRO adds Elementor, WooCommerce, ACF and advanced content relationships, multili
 
 Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.
 
+= 1.1.11 =
+*Release Date 26th August 2026*
+
+* [PRO] Fix: Prevented delegated-access admin menu conflicts and kept both Cache Autopilot menus neatly together.
+* Enhancement: Improved the plugin readme for clarity and feature discovery.
+
 = 1.1.10 =
 *Release Date 22nd August 2026*
 
 * Enhancement: Polished the settings experience with clearer user search feedback and priority controls that follow the selected WordPress admin color scheme.
 * Fix: Made warmup transport diagnostics clearer and more accurate about browser-profile requests and standard fallbacks.
-* Fix: Prevented Elementor autosaves from triggering premature cache refreshes.
+* [PRO] Fix: Prevented Elementor autosaves from triggering premature cache refreshes.
 
 = 1.1.9 =
 *Release Date 14th August 2026*
 
-* Enhancement: Preserved the active WPML language after multilingual form changes.
+* [PRO] Enhancement: Preserved the active WPML language after multilingual form changes.
 * Enhancement: Updated WordPress compatibility to 7.1.
 * Fix: Ensured shared block theme changes refresh all affected pages when template usage cannot be resolved completely.
 
@@ -242,7 +278,7 @@ Note: Free and PRO packages share the same version number. Some releases may onl
 *Release Date 13th August 2026*
 
 * Enhancement: Warmup diagnostics are now cleaner, easier to understand, and more precise about browser-profile performance and fallbacks.
-* Enhancement: Priority pages and Home now start multilingual full refreshes in the right order across configured languages.
+* [PRO] Enhancement: Priority pages and Home now start multilingual full refreshes in the right order across configured languages.
 * Enhancement: Improved settings navigation and made priority-page choices easier to refresh reliably.
 
 = 1.1.7 =
@@ -265,8 +301,8 @@ Note: Free and PRO packages share the same version number. Some releases may onl
 *Release Date 27th July 2026*
 
 * Fix: Improved targeted warmup coordination for late-arriving URLs and concurrent multilingual invalidations.
-* Fix: Resolved WPML post type archive URLs in their target-language context.
-* Fix: Made targeted run labels distinguish distinct content changes from related multilingual emissions.
+* [PRO] Fix: Resolved WPML post type archive URLs in their target-language context.
+* [PRO] Fix: Made targeted run labels distinguish distinct content changes from related multilingual emissions.
 * Enhancement: Improved warmup log clarity and status presentation.
 
 = 1.1.3 =
@@ -294,7 +330,7 @@ Note: Free and PRO packages share the same version number. Some releases may onl
 = 1.0.2 =
 *Release Date 19th June 2026*
 
-* Fix: Improved Plugin Check compatibility for PRO integrations.
+* [PRO] Fix: Improved Plugin Check compatibility for PRO integrations.
 
 = 1.0.1 =
 *Release Date 19th June 2026*

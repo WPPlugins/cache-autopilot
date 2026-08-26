@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Ekesto\CacheWarmup\Settings;
 
+use Ekesto\CacheInvalidator\Settings as InvalidatorSettings;
 use Ekesto\CacheWarmup\WarmupRuntime;
 use Ekesto\CacheWarmup\Runner;
 use Ekesto\CacheWarmup\Settings;
@@ -63,8 +64,7 @@ final class AdminPage
             'read',
             Settings::PAGE_SLUG,
             [self::class, 'renderPage'],
-            'none',
-            PHP_INT_MAX
+            'none'
         );
         self::$pageHook = is_string($hook) && $hook !== '' ? $hook : null;
     }
@@ -85,7 +85,7 @@ final class AdminPage
     }
 
     /**
-     * Move ECW top-level menu entry to the very end for non-admin managers.
+     * Move Cache Autopilot top-level menu entries together at the end for non-admin managers.
      *
      * @param mixed $menuOrder Current menu order payload.
      * @return mixed
@@ -96,22 +96,30 @@ final class AdminPage
             return $menuOrder;
         }
 
-        $slug = Settings::PAGE_SLUG;
         $normalized = array_values(array_map('strval', $menuOrder));
-        $containsSlug = in_array($slug, $normalized, true);
-        if (!$containsSlug) {
+        $pluginSlugs = [Settings::PAGE_SLUG];
+        if (class_exists(InvalidatorSettings::class)) {
+            array_unshift($pluginSlugs, InvalidatorSettings::SETTINGS_PAGE_SLUG);
+        }
+
+        $presentPluginSlugs = array_values(
+            array_filter(
+                $pluginSlugs,
+                static fn(string $slug): bool => in_array($slug, $normalized, true)
+            )
+        );
+        if (empty($presentPluginSlugs)) {
             return $menuOrder;
         }
 
-        $withoutSlug = array_values(
+        $withoutPluginSlugs = array_values(
             array_filter(
                 $normalized,
-                static fn(string $item): bool => $item !== $slug
+                static fn(string $item): bool => !in_array($item, $pluginSlugs, true)
             )
         );
-        $withoutSlug[] = $slug;
 
-        return $withoutSlug;
+        return array_merge($withoutPluginSlugs, $presentPluginSlugs);
     }
 
     /**

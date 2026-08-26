@@ -9,5 +9,5 @@ namespace Ekesto\CacheAutopilot;
 final class PluginMetadata
 {
     /** Product version matching the main WordPress plugin header. */
-    public const VERSION = '1.1.10';
+    public const VERSION = '1.1.11';
 }
