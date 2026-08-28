@@ -284,7 +284,7 @@ final class ContentVisibility
      * @param \WP_Post $post Post object.
      * @return bool
      */
-    private static function isPubliclyViewablePost(\WP_Post $post): bool
+    public static function isPubliclyViewablePost(\WP_Post $post): bool
     {
         if (function_exists('is_post_publicly_viewable')) {
             return is_post_publicly_viewable($post);

@@ -7,6 +7,7 @@ import ServerTimeClock from "./ServerTimeClock";
 
 const CLOSE_ICON = closeSmall || close;
 const LOGS_ALL_LOAD_CAP = 200;
+const UTC_DATABASE_TIMESTAMP_PATTERN = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/;
 
 const parseNonNegativeInt = (value, fallback = 0) => {
     const parsed = Number(value);
@@ -136,10 +137,19 @@ export default function RecentLogs({
     const formatDuration = (startedAt, finishedAt) => {
         if (!startedAt || !finishedAt) return "—";
 
-        const t0 = new Date(startedAt + " UTC").getTime() / 1000;
-        const t1 = new Date(finishedAt + " UTC").getTime() / 1000;
+        const parseUtcTimestamp = (timestamp) => {
+            const match = String(timestamp).match(UTC_DATABASE_TIMESTAMP_PATTERN);
+            if (!match) return Number.NaN;
 
-        if (t0 <= 0 || t1 <= 0 || t1 < t0) return "—";
+            return new Date(`${match[1]}T${match[2]}Z`).getTime() / 1000;
+        };
+
+        const t0 = parseUtcTimestamp(startedAt);
+        const t1 = parseUtcTimestamp(finishedAt);
+
+        if (!Number.isFinite(t0) || !Number.isFinite(t1) || t0 <= 0 || t1 <= 0 || t1 < t0) {
+            return "—";
+        }
 
         const sec = Math.floor(t1 - t0);
 
