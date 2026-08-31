@@ -314,9 +314,9 @@ final class SettingsAdminPage
             $settingsUrl = InvalidatorRuntime::settingsPageUrl(['tab' => 'settings']);
 
             printf(
-                '<div id="%6$s" class="notice notice-warning is-dismissible"><p><strong>%1$s</strong> %2$s</p>' .
+                '<div id="%6$s" class="notice notice-warning is-dismissible ekesto-cache-autopilot-notice"><p><strong>%1$s</strong> %2$s</p>' .
                 '<p>%3$s</p>' .
-                '<p><a href="%4$s" class="button button-secondary">%5$s</a></p>' .
+                '<div class="ekesto-cache-autopilot-notice__actions"><a href="%4$s" class="button button-secondary">%5$s</a></div>' .
                 '</div>',
                 esc_html__('Cache Invalidator:', 'cache-autopilot'),
                 esc_html__('The main switch is OFF.', 'cache-autopilot'),

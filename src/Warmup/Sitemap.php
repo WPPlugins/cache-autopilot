@@ -40,17 +40,65 @@ final class Sitemap
     /** Option key for tracked post type sitemap structure hash. */
     public const POST_TYPE_HASH_OPTION = 'ekesto_ecw_post_type_hash';
 
+    /** Persisted failure code when every unavailable sitemap endpoint returned 404/410. */
+    public const MEMBERSHIP_ERROR_NOT_FOUND = 'sitemap_not_found';
+
+    /** Persisted failure code when some configured sitemap endpoints returned 404/410. */
+    public const MEMBERSHIP_ERROR_PARTIAL_NOT_FOUND = 'sitemap_partial_not_found';
+
+    /** Persisted failure code for retryable or otherwise unknown sitemap resolution failures. */
+    public const MEMBERSHIP_ERROR_FETCH_FAILED = 'sitemap_fetch_failed';
+
     /** Tracks whether any sitemap fetch failed during the last resolveUrls() call. */
     private static int $fetchErrorCount = 0;
 
+    /** Tracks sitemap fetch failures caused specifically by 404/410 responses. */
+    private static int $notFoundErrorCount = 0;
+
+    /** Tracks configured root sitemap URLs that returned 404/410. */
+    private static int $configuredNotFoundErrorCount = 0;
+
+    /** Tracks sitemap documents that were fetched but could not be parsed as sitemap XML. */
+    private static int $parseErrorCount = 0;
+
+    /** Tracks sitemap documents that were fetched and parsed successfully. */
+    private static int $parsedDocumentCount = 0;
+
     /**
      * Returns true if the last resolveUrls() call encountered one or more fetch errors.
-     * A fetch error means the server was unreachable or returned a non-2xx response —
-     * not that the sitemap is misconfigured.
+     * A fetch error means the server was unreachable, returned a non-2xx response,
+     * or returned an empty response body.
+     *
+     * @return bool Whether the last resolution encountered fetch errors.
      */
     public static function hadFetchErrors(): bool
     {
         return self::$fetchErrorCount > 0;
+    }
+
+    /**
+     * Return the stable failure code for the last unsuccessful resolveUrls() call.
+     *
+     * @return string|null Failure code, or null when no resolution error occurred.
+     */
+    private static function lastResolutionErrorCode(): ?string
+    {
+        if (self::$fetchErrorCount === 0 && self::$parseErrorCount === 0) {
+            return null;
+        }
+
+        if (
+            self::$fetchErrorCount > 0
+            && self::$notFoundErrorCount === self::$fetchErrorCount
+            && self::$configuredNotFoundErrorCount === self::$fetchErrorCount
+            && self::$parseErrorCount === 0
+        ) {
+            return self::$parsedDocumentCount === 0
+                ? self::MEMBERSHIP_ERROR_NOT_FOUND
+                : self::MEMBERSHIP_ERROR_PARTIAL_NOT_FOUND;
+        }
+
+        return self::MEMBERSHIP_ERROR_FETCH_FAILED;
     }
 
     /**
@@ -61,14 +109,26 @@ final class Sitemap
      */
     public static function resolveUrls(array $sitemapUrls): array
     {
+        self::$fetchErrorCount = 0;
+        self::$notFoundErrorCount = 0;
+        self::$configuredNotFoundErrorCount = 0;
+        self::$parseErrorCount = 0;
+        self::$parsedDocumentCount = 0;
+
         $sitemapUrls = array_values(array_filter(array_map('trim', $sitemapUrls), static fn($v) => $v !== ''));
         if (empty($sitemapUrls)) {
             return [];
         }
 
-        self::$fetchErrorCount = 0;
-
         Debug::verbose('Sitemap::resolveUrls starting', ['urls' => count($sitemapUrls)]);
+
+        $configuredSitemapUrls = [];
+        foreach ($sitemapUrls as $sitemapUrl) {
+            $normalized = self::normalizeSitemapUrl($sitemapUrl);
+            if ($normalized !== '') {
+                $configuredSitemapUrls[$normalized] = true;
+            }
+        }
 
         $visited = [];
         $queue = $sitemapUrls;
@@ -94,20 +154,35 @@ final class Sitemap
 
             Debug::verbose('Fetching sitemap', ['url' => $current]);
 
-            $body = self::fetchXml($current);
-            if ($body === null) {
+            $fetch = self::fetchXml($current);
+            if ($fetch['body'] === null) {
                 self::$fetchErrorCount++;
-                Debug::error('Sitemap fetch failed', ['url' => $current]);
+                if ($fetch['failure_type'] === 'not_found') {
+                    self::$notFoundErrorCount++;
+                    if (isset($configuredSitemapUrls[$current])) {
+                        self::$configuredNotFoundErrorCount++;
+                    }
+                }
+                Debug::error('Sitemap fetch failed', [
+                    'url' => $current,
+                    'failure_type' => $fetch['failure_type'],
+                    'http_status' => $fetch['http_status'],
+                ]);
                 continue;
             }
+
+            $body = $fetch['body'];
 
             Debug::verbose('Sitemap fetched', ['url' => $current, 'bytes' => strlen($body)]);
 
             $parsed = self::parseXml($body);
             if ($parsed === null) {
+                self::$parseErrorCount++;
                 Debug::warn('Sitemap XML parsing failed', ['url' => $current]);
                 continue;
             }
+
+            self::$parsedDocumentCount++;
 
             Debug::verbose('Sitemap parsed', ['type' => $parsed['type'], 'items' => count($parsed['locs'])]);
 
@@ -139,6 +214,8 @@ final class Sitemap
         Debug::log('Sitemap::resolveUrls collected', [
             'urls' => count($urlList),
             'fetchErrors' => self::$fetchErrorCount,
+            'notFoundErrors' => self::$notFoundErrorCount,
+            'parseErrors' => self::$parseErrorCount,
         ]);
 
         return $urlList;
@@ -175,9 +252,12 @@ final class Sitemap
     }
 
     /**
-     * Fetch an XML document.
+     * Fetch an XML document and retain a stable failure classification.
+     *
+     * @param string $url Sitemap URL.
+     * @return array{body:string|null,failure_type:string|null,http_status:int}
      */
-    private static function fetchXml(string $url): ?string
+    private static function fetchXml(string $url): array
     {
         $response = wp_remote_get($url, [
             'timeout' => 15,
@@ -189,20 +269,36 @@ final class Sitemap
         ]);
 
         if (is_wp_error($response)) {
-            return null;
+            return [
+                'body' => null,
+                'failure_type' => 'transport_error',
+                'http_status' => 0,
+            ];
         }
 
         $code = (int) wp_remote_retrieve_response_code($response);
         if ($code < 200 || $code >= 300) {
-            return null;
+            return [
+                'body' => null,
+                'failure_type' => in_array($code, [404, 410], true) ? 'not_found' : 'http_error',
+                'http_status' => $code,
+            ];
         }
 
         $body = (string) wp_remote_retrieve_body($response);
         if ($body === '') {
-            return null;
+            return [
+                'body' => null,
+                'failure_type' => 'empty_response',
+                'http_status' => $code,
+            ];
         }
 
-        return $body;
+        return [
+            'body' => $body,
+            'failure_type' => null,
+            'http_status' => $code,
+        ];
     }
 
     /**
@@ -642,6 +738,7 @@ final class Sitemap
      * @param string $source Membership source tag.
      * @param bool $degraded Whether the snapshot uses degraded fallback data.
      * @param string|null $lastError Optional last rebuild error.
+     * @param string|null $lastErrorCode Optional stable last rebuild failure code.
      * @return void
      */
     private static function persistSitemapUrlSet(
@@ -649,7 +746,8 @@ final class Sitemap
         array $urls,
         string $source = 'sitemap',
         bool $degraded = false,
-        ?string $lastError = null
+        ?string $lastError = null,
+        ?string $lastErrorCode = null
     ): void {
         self::$sitemapUrlSet = $set;
 
@@ -678,6 +776,7 @@ final class Sitemap
             'source' => $source,
             'degraded' => $degraded,
             'last_error' => $lastError,
+            'last_error_code' => $lastErrorCode,
         ];
 
         update_option(Settings::MEMBERSHIP_OPTION, $payload, false);
@@ -737,6 +836,34 @@ final class Sitemap
             'trigger_hook' => $scheduleContext['hook'],
             'trigger_details' => $scheduleContext['details'],
         ]);
+    }
+
+    /**
+     * Replace pending sitemap rebuilds with one immediately eligible async retry.
+     *
+     * @param array<string,mixed> $context Small trigger-origin context for debug logs.
+     * @return void
+     */
+    public static function requestImmediateMembershipRebuild(array $context = []): void
+    {
+        $scheduleContext = self::normalizeScheduleContext($context);
+        $scheduledAt = time();
+
+        update_option(self::MEMBERSHIP_REBUILD_NEEDED_OPTION, '1', false);
+        wp_clear_scheduled_hook(self::MEMBERSHIP_REBUILD_HOOK);
+        wp_schedule_single_event($scheduledAt, self::MEMBERSHIP_REBUILD_HOOK);
+        set_transient(self::MEMBERSHIP_REBUILD_SCHEDULED_AT_KEY, (string) $scheduledAt, DAY_IN_SECONDS);
+
+        Debug::log('[Sitemap] rebuild_scheduled', [
+            'delay' => 0,
+            'trigger_source' => $scheduleContext['source'],
+            'trigger_hook' => $scheduleContext['hook'],
+            'trigger_details' => $scheduleContext['details'],
+        ]);
+
+        if (function_exists('spawn_cron')) {
+            spawn_cron();
+        }
     }
 
     /**
@@ -862,31 +989,51 @@ final class Sitemap
             }
 
             $urls = self::resolveUrls($sitemaps);
+            $resolutionErrorCode = self::lastResolutionErrorCode();
             if ($urls !== []) {
                 $set = self::buildSitemapUrlSetFromUrls($urls);
-                self::persistSitemapUrlSet($set, $urls, 'sitemap', false, null);
+                $partialError = $resolutionErrorCode !== null
+                    ? 'Sitemap refresh partially failed; using available sitemap URLs'
+                    : null;
+                self::persistSitemapUrlSet(
+                    $set,
+                    $urls,
+                    'sitemap',
+                    false,
+                    $partialError,
+                    $resolutionErrorCode
+                );
                 Debug::log('[Sitemap] rebuild_success', [
                     'url_count' => count($urls),
                     'set_size' => count($set),
                     'source' => 'sitemap',
                     'degraded' => false,
+                    'partial_failure' => $resolutionErrorCode !== null,
+                    'failure_code' => $resolutionErrorCode,
                     'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
                 ]);
                 return;
             }
 
-            if (self::hadFetchErrors()) {
+            if ($resolutionErrorCode !== null) {
                 $fallbackUrls = self::getFallbackUrlsForRebuild();
-                $fallbackError = 'Sitemap fetch failed; using published pages fallback';
+                $fallbackError = 'Sitemap refresh failed; using published pages fallback';
 
                 if ($fallbackUrls !== []) {
                     if (!$existingValidation['valid'] || !empty($existing['degraded'])) {
                         Debug::warn('[Sitemap] rebuild_fallback_used', [
-                            'reason' => 'sitemap_fetch_failed',
+                            'reason' => $resolutionErrorCode,
                             'fallback_count' => count($fallbackUrls),
                         ]);
                         $fallbackSet = self::buildSitemapUrlSetFromUrls($fallbackUrls);
-                        self::persistSitemapUrlSet($fallbackSet, $fallbackUrls, 'fallback', true, $fallbackError);
+                        self::persistSitemapUrlSet(
+                            $fallbackSet,
+                            $fallbackUrls,
+                            'fallback',
+                            true,
+                            $fallbackError,
+                            $resolutionErrorCode
+                        );
                         Debug::log('[Sitemap] rebuild_success', [
                             'url_count' => count($fallbackUrls),
                             'set_size' => count($fallbackSet),
@@ -895,19 +1042,27 @@ final class Sitemap
                             'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
                         ]);
                     } else {
-                        self::updateMembershipLastError($fallbackError);
+                        self::updateMembershipLastError(
+                            'Sitemap refresh failed; using previous membership cache',
+                            $resolutionErrorCode
+                        );
                         Debug::warn('[Sitemap] fallback_skipped_existing_valid_cache', [
                             'existing_degraded' => false,
                             'attempted_fallback_count' => count($fallbackUrls),
+                            'reason' => $resolutionErrorCode,
                         ]);
                     }
                     return;
                 }
 
-                self::updateMembershipLastError('Sitemap fetch failed and fallback URLs were empty');
+                self::updateMembershipLastError(
+                    'Sitemap fetch failed and fallback URLs were empty',
+                    $resolutionErrorCode
+                );
                 Debug::error('[Sitemap] rebuild_failed', [
-                    'reason' => 'fetch_failed_no_fallback_urls',
-                    'had_fetch_errors' => true,
+                    'reason' => $resolutionErrorCode,
+                    'had_fetch_errors' => self::hadFetchErrors(),
+                    'fallback_urls_empty' => true,
                 ]);
                 return;
             }
@@ -921,6 +1076,10 @@ final class Sitemap
                 'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
             ]);
         } catch (\Throwable $throwable) {
+            self::updateMembershipLastError(
+                'Sitemap rebuild failed unexpectedly',
+                self::MEMBERSHIP_ERROR_FETCH_FAILED
+            );
             Debug::error('[Sitemap] rebuild_failed', [
                 'reason' => 'exception',
                 'had_fetch_errors' => self::hadFetchErrors(),
@@ -994,12 +1153,13 @@ final class Sitemap
     }
 
     /**
-     * Update only the last_error field on an existing valid membership payload.
+     * Update only the last rebuild error fields on an existing valid membership payload.
      *
      * @param string $error Error message.
+     * @param string $errorCode Stable failure code.
      * @return void
      */
-    private static function updateMembershipLastError(string $error): void
+    private static function updateMembershipLastError(string $error, string $errorCode): void
     {
         $saved = get_option(Settings::MEMBERSHIP_OPTION, false);
         $validation = self::validateMembershipOption($saved);
@@ -1008,6 +1168,7 @@ final class Sitemap
         }
 
         $saved['last_error'] = $error;
+        $saved['last_error_code'] = $errorCode;
         update_option(Settings::MEMBERSHIP_OPTION, $saved, false);
     }
 

@@ -155,6 +155,7 @@ return array(
     'Ekesto\\CacheWarmup\\Settings' => $baseDir . '/src/Warmup/Settings.php',
     'Ekesto\\CacheWarmup\\Settings\\Actions\\AdminBarAction' => $baseDir . '/src/Warmup/Settings/Actions/AdminBarAction.php',
     'Ekesto\\CacheWarmup\\Settings\\Actions\\RunNowAction' => $baseDir . '/src/Warmup/Settings/Actions/RunNowAction.php',
+    'Ekesto\\CacheWarmup\\Settings\\Actions\\SitemapRefreshAction' => $baseDir . '/src/Warmup/Settings/Actions/SitemapRefreshAction.php',
     'Ekesto\\CacheWarmup\\Settings\\AdminBarMenu' => $baseDir . '/src/Warmup/Settings/AdminBarMenu.php',
     'Ekesto\\CacheWarmup\\Settings\\AdminPage' => $baseDir . '/src/Warmup/Settings/AdminPage.php',
     'Ekesto\\CacheWarmup\\Settings\\PriorityPagesCache' => $baseDir . '/src/Warmup/Settings/PriorityPagesCache.php',

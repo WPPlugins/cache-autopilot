@@ -7,6 +7,8 @@ use Ekesto\CacheInvalidator\Settings as InvalidatorSettings;
 use Ekesto\CacheWarmup\WarmupRuntime;
 use Ekesto\CacheWarmup\Runner;
 use Ekesto\CacheWarmup\Settings;
+use Ekesto\CacheWarmup\Sitemap;
+use Ekesto\CacheWarmup\Settings\Actions\SitemapRefreshAction;
 use Ekesto\CacheWarmup\Support\Access;
 use Ekesto\CacheWarmup\TuningStats;
 use Ekesto\CacheAutopilot\PluginMetadata;
@@ -19,15 +21,10 @@ final class AdminPage
 {
     private const NOTICE_QUERY_ARG = 'ekesto_cache_warmup_notice';
     private const NOTICE_FULL_QUEUED = 'full_queued';
+    private const NOTICE_SITEMAP_REFRESH_REQUESTED = 'sitemap_refresh_requested';
     private const MISSING_SITEMAP_NOTICE_ID = 'ekesto-ecw-missing-sitemap-notice';
     private const MISSING_SITEMAP_TOGGLE_EVENT = 'ekesto-cache-warmup:sitemap-presence';
     private const SITEMAP_NOTICES_DOCS_URL = 'https://wpcacheautopilot.com/docs/troubleshooting/#sitemap-notices';
-    private const MEMBERSHIP_NOTICE_DISMISS_QUERY_ARG = 'ekesto_ecw_membership_notice_dismiss';
-    private const MEMBERSHIP_NOTICE_STATE_QUERY_ARG = 'ekesto_ecw_membership_notice_state';
-    private const MEMBERSHIP_NOTICE_DISMISS_ACTION = 'ekesto_ecw_membership_notice_dismiss';
-    private const MEMBERSHIP_NOTICE_DISMISSED_META = '_ekesto_ecw_membership_notice_dismissed';
-    private const MEMBERSHIP_NOTICE_LAST_STATE_META = '_ekesto_ecw_membership_notice_last_state';
-    private const NOTICE_SCRIPT_HANDLE = 'ekesto-cache-warmup-admin-notices';
 
     /** @var string|null */
     private static ?string $assetFailureMessage = null;
@@ -164,7 +161,6 @@ final class AdminPage
     public static function enqueueAdminAssets(string $hook): void
     {
         self::enqueueGlobalAdminStyles();
-        self::enqueueNoticeScripts();
 
         if (!self::isPluginPageHook($hook)) {
             return;
@@ -315,32 +311,6 @@ final class AdminPage
     }
 
     /**
-     * Enqueue notice behavior shared by all allowed Cache Autopilot notice screens.
-     *
-     * @return void
-     */
-    private static function enqueueNoticeScripts(): void
-    {
-        if (!function_exists('ekesto_ca_admin_notice_screen_is_allowed') || !\ekesto_ca_admin_notice_screen_is_allowed()) {
-            return;
-        }
-
-        wp_register_script(
-            self::NOTICE_SCRIPT_HANDLE,
-            false,
-            [],
-            PluginMetadata::VERSION,
-            ['in_footer' => true]
-        );
-        wp_enqueue_script(self::NOTICE_SCRIPT_HANDLE);
-        wp_add_inline_script(
-            self::NOTICE_SCRIPT_HANDLE,
-            self::membershipNoticeDismissInlineScript(),
-            'after'
-        );
-    }
-
-    /**
      * Load and normalize build metadata from an asset file.
      *
      * @param string $assetPath Asset file path.
@@ -470,17 +440,17 @@ final class AdminPage
         $settingsUrl = self::settingsPageUrl(['tab' => 'warmup']);
         $docsUrl = self::SITEMAP_NOTICES_DOCS_URL;
 
-        echo '<div id="' . esc_attr(self::MISSING_SITEMAP_NOTICE_ID) . '" class="notice notice-warning is-dismissible ekesto-ecw-missing-sitemap-notice"><p><strong>'
+        echo '<div id="' . esc_attr(self::MISSING_SITEMAP_NOTICE_ID) . '" class="notice notice-warning is-dismissible ekesto-cache-autopilot-notice ekesto-ecw-missing-sitemap-notice"><p><strong>'
             . esc_html__('Cache Warmup:', 'cache-autopilot')
             . '</strong> '
             . esc_html__('No sitemap configured.', 'cache-autopilot')
             . '</p><p>'
             . esc_html__('Full warmups may fall back to published pages, but sitemap-based coverage and targeted URL checks are unavailable.', 'cache-autopilot')
-            . '</p><p><a href="' . esc_url($settingsUrl) . '" class="button button-secondary">'
+            . '</p><div class="ekesto-cache-autopilot-notice__actions"><a href="' . esc_url($settingsUrl) . '" class="button button-secondary">'
             . esc_html__('Add sitemap URL(s)', 'cache-autopilot')
-            . '</a> <a href="' . esc_url($docsUrl) . '" target="_blank" rel="noopener noreferrer">'
+            . '</a><span><a href="' . esc_url($docsUrl) . '" target="_blank" rel="noopener noreferrer">'
             . esc_html__('What this means', 'cache-autopilot')
-            . '</a> ↗</p>';
+            . '</a> ↗</span></div>';
 
         echo '</div>';
     }
@@ -494,8 +464,6 @@ final class AdminPage
     public static function addRemovableNoticeQueryArgs(array $queryArgs): array
     {
         $queryArgs[] = self::NOTICE_QUERY_ARG;
-        $queryArgs[] = self::MEMBERSHIP_NOTICE_DISMISS_QUERY_ARG;
-        $queryArgs[] = self::MEMBERSHIP_NOTICE_STATE_QUERY_ARG;
         return array_values(array_unique($queryArgs));
     }
 
@@ -517,13 +485,17 @@ final class AdminPage
 
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only admin notice display after nonce-protected action redirect.
         $notice = sanitize_key(wp_unslash((string) $_GET[self::NOTICE_QUERY_ARG]));
-        if ($notice !== self::NOTICE_FULL_QUEUED) {
+        if ($notice === self::NOTICE_FULL_QUEUED) {
+            $message = __('Full warmup queued.', 'cache-autopilot');
+        } elseif ($notice === self::NOTICE_SITEMAP_REFRESH_REQUESTED) {
+            $message = __('Sitemap refresh requested. Cache Warmup will retry it in the background.', 'cache-autopilot');
+        } else {
             return;
         }
 
         echo '<div class="notice notice-success is-dismissible"><p>'
             . '<strong>' . esc_html__('Cache Warmup', 'cache-autopilot') . ':</strong> '
-            . esc_html__('Full warmup queued.', 'cache-autopilot')
+            . esc_html($message)
             . '</p></div>';
     }
 
@@ -545,27 +517,11 @@ final class AdminPage
             return;
         }
 
-        $userId = get_current_user_id();
-        if ($userId <= 0) {
-            return;
-        }
-
-        self::syncMembershipNoticeDismissalState($userId, $state['signature']);
-        if (self::handleMembershipNoticeDismissRequest($userId, $state['signature'])) {
-            return;
-        }
-
-        $dismissedSignature = (string) get_user_meta($userId, self::MEMBERSHIP_NOTICE_DISMISSED_META, true);
-        if ($dismissedSignature === $state['signature']) {
-            return;
-        }
-
         $docsUrl = self::SITEMAP_NOTICES_DOCS_URL;
         $settingsUrl = self::settingsPageUrl(['tab' => 'warmup']);
-        $dismissUrl = self::buildMembershipNoticeDismissUrl($state['signature']);
         $noticeId = 'ekesto-ecw-membership-notice';
 
-        echo '<div id="' . esc_attr($noticeId) . '" class="notice notice-warning is-dismissible"><p><strong>'
+        echo '<div id="' . esc_attr($noticeId) . '" class="notice notice-warning is-dismissible ekesto-cache-autopilot-notice"><p><strong>'
             . esc_html__('Cache Warmup:', 'cache-autopilot')
             . '</strong> '
             . esc_html($state['intro'])
@@ -573,15 +529,30 @@ final class AdminPage
             . esc_html($state['reason'])
             . '</p><p><em>'
             . esc_html($state['last_build'])
-            . '</em></p><p><a href="' . esc_url($settingsUrl) . '" class="button button-secondary">'
-            . esc_html__('Check sitemap settings', 'cache-autopilot')
-            . '</a> <a href="' . esc_url($docsUrl) . '" target="_blank" rel="noopener noreferrer">'
-            . esc_html__('What this means', 'cache-autopilot')
-            . '</a> ↗</p>';
+            . '</em></p>';
 
-        echo '<span class="ekesto-ecw-membership-notice-data" data-dismiss-url="'
-            . esc_url($dismissUrl)
-            . '" hidden></span>';
+        if ($state['can_retry']) {
+            echo '<form id="ekesto-ecw-membership-retry-form" method="post" action="'
+                . esc_url(admin_url('admin-post.php'))
+                . '" hidden>'
+                . '<input type="hidden" name="action" value="' . esc_attr(SitemapRefreshAction::ACTION) . '">'
+                . wp_nonce_field(SitemapRefreshAction::ACTION, '_wpnonce', true, false)
+                . '</form>';
+        }
+
+        echo '<div class="ekesto-cache-autopilot-notice__actions">';
+
+        if ($state['can_retry']) {
+            echo '<button type="submit" form="ekesto-ecw-membership-retry-form" class="button button-secondary">'
+                . esc_html__('Retry now', 'cache-autopilot')
+                . '</button>';
+        }
+
+        echo '<a href="' . esc_url($settingsUrl) . '" class="button button-secondary">'
+            . esc_html__('Review sitemap settings', 'cache-autopilot')
+            . '</a><span><a href="' . esc_url($docsUrl) . '" target="_blank" rel="noopener noreferrer">'
+            . esc_html__('What this means', 'cache-autopilot')
+            . '</a> ↗</span></div>';
 
         echo '</div>';
     }
@@ -601,21 +572,11 @@ final class AdminPage
     }
 
     /**
-     * Return delegated footer JS for persisting membership notice dismissal.
-     *
-     * @return string
-     */
-    private static function membershipNoticeDismissInlineScript(): string
-    {
-        return '(function(){document.addEventListener("click",function(event){var target=event.target;if(!target||!target.classList||!target.classList.contains("notice-dismiss")){return;}var notice=target.closest("#ekesto-ecw-membership-notice");if(!notice){return;}var data=notice.querySelector(".ekesto-ecw-membership-notice-data");var url=data?data.getAttribute("data-dismiss-url"):"";if(url){window.location=url;}});})();';
-    }
-
-    /**
      * Build membership warning notice data from stored option state.
      *
      * @param mixed $saved Raw membership option payload.
      * @param array<int,string> $sitemaps Configured sitemap URLs.
-     * @return array{signature:string,intro:string,reason:string,last_build:string}|null Notice data or null when healthy.
+     * @return array{intro:string,reason:string,last_build:string,can_retry:bool}|null Notice data or null when healthy.
      */
     private static function buildMembershipNoticeState(mixed $saved, array $sitemaps): ?array
     {
@@ -631,13 +592,23 @@ final class AdminPage
         if (self::isValidMembershipOption($saved)) {
             $degraded = (($saved['degraded'] ?? false) === true);
             $lastError = trim((string) ($saved['last_error'] ?? ''));
+            $lastErrorCode = sanitize_key((string) ($saved['last_error_code'] ?? ''));
 
             if (!$degraded && $lastError === '') {
                 return null;
             }
 
-            $signature = md5(sprintf('degraded:%s|error:%s', $degraded ? '1' : '0', $lastError));
-            if ($degraded) {
+            $notFound = ($lastErrorCode === Sitemap::MEMBERSHIP_ERROR_NOT_FOUND);
+            $partialNotFound = ($lastErrorCode === Sitemap::MEMBERSHIP_ERROR_PARTIAL_NOT_FOUND);
+            if ($partialNotFound) {
+                $intro = __('Some configured sitemaps could not be found.', 'cache-autopilot');
+                $reason = __('Cache Warmup is using the sitemaps it could read. Pages listed only in unavailable sitemaps may be missed.', 'cache-autopilot');
+            } elseif ($notFound) {
+                $intro = __('Configured sitemap could not be found.', 'cache-autopilot');
+                $reason = $degraded
+                    ? __('Cache Warmup built a temporary index from published pages. Full warmups still run, but sitemap-only pages may be missed. Check that the sitemap URL is correct and its provider is active.', 'cache-autopilot')
+                    : __('Cache Warmup is using the last usable sitemap index. Full warmups still run, but recent sitemap changes may not be included. Check that the sitemap URL is correct and its provider is active.', 'cache-autopilot');
+            } elseif ($degraded) {
                 $intro = __('Sitemap index is using fallback data.', 'cache-autopilot');
                 $reason = __('Cache Warmup could not read the sitemap, so it built a temporary index from published pages. Full warmups still run, but sitemap-only pages may be missed.', 'cache-autopilot');
             } else {
@@ -646,10 +617,10 @@ final class AdminPage
             }
 
             return [
-                'signature' => $signature,
                 'intro' => $intro,
                 'reason' => $reason,
                 'last_build' => $lastBuild,
+                'can_retry' => !$notFound && !$partialNotFound,
             ];
         }
 
@@ -658,7 +629,6 @@ final class AdminPage
         }
 
         $isMissing = ($saved === false);
-        $signature = md5('invalid:' . ($isMissing ? 'not-ready' : 'invalid'));
         if ($isMissing) {
             $intro = __('Sitemap index is being prepared.', 'cache-autopilot');
             $reason = __('Cache Warmup has sitemap URL(s), but the page index is not available yet. Targeted warmups may skip unverified URLs until the index is ready.', 'cache-autopilot');
@@ -668,10 +638,10 @@ final class AdminPage
         }
 
         return [
-            'signature' => $signature,
             'intro' => $intro,
             'reason' => $reason,
             'last_build' => $lastBuild,
+            'can_retry' => false,
         ];
     }
 
@@ -720,84 +690,6 @@ final class AdminPage
         }
 
         return true;
-    }
-
-    /**
-     * Reset persisted dismissal whenever the membership warning state changes.
-     *
-     * @param int $userId Current user ID.
-     * @param string $signature Current warning signature.
-     * @return void
-     */
-    private static function syncMembershipNoticeDismissalState(int $userId, string $signature): void
-    {
-        $lastSignature = (string) get_user_meta($userId, self::MEMBERSHIP_NOTICE_LAST_STATE_META, true);
-        if ($lastSignature === $signature) {
-            return;
-        }
-
-        update_user_meta($userId, self::MEMBERSHIP_NOTICE_LAST_STATE_META, $signature);
-        delete_user_meta($userId, self::MEMBERSHIP_NOTICE_DISMISSED_META);
-    }
-
-    /**
-     * Persist dismissal when the signed dismiss query args are present.
-     *
-     * @param int $userId Current user ID.
-     * @param string $signature Current warning signature.
-     * @return bool True when dismissal was processed in this request.
-     */
-    private static function handleMembershipNoticeDismissRequest(int $userId, string $signature): bool
-    {
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Dismissal payload is validated and nonce-checked before mutation below.
-        if (!isset($_GET[self::MEMBERSHIP_NOTICE_DISMISS_QUERY_ARG])) {
-            return false;
-        }
-
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Dismissal payload is validated and nonce-checked before mutation below.
-        $dismiss = sanitize_key(wp_unslash((string) $_GET[self::MEMBERSHIP_NOTICE_DISMISS_QUERY_ARG]));
-        if ($dismiss !== '1') {
-            return false;
-        }
-
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Dismissal payload is validated and nonce-checked before mutation below.
-        $requestedSignature = isset($_GET[self::MEMBERSHIP_NOTICE_STATE_QUERY_ARG])
-            ? sanitize_text_field(wp_unslash((string) $_GET[self::MEMBERSHIP_NOTICE_STATE_QUERY_ARG]))
-            : '';
-
-        if ($requestedSignature === '' || !hash_equals($signature, $requestedSignature)) {
-            return false;
-        }
-
-        $nonce = isset($_GET['_wpnonce']) ? sanitize_text_field(wp_unslash((string) $_GET['_wpnonce'])) : '';
-        if ($nonce === '' || !wp_verify_nonce($nonce, self::MEMBERSHIP_NOTICE_DISMISS_ACTION)) {
-            return false;
-        }
-
-        update_user_meta($userId, self::MEMBERSHIP_NOTICE_DISMISSED_META, $signature);
-        return true;
-    }
-
-    /**
-     * Build the signed dismissal URL for the current membership warning state.
-     *
-     * @param string $signature Current warning signature.
-     * @return string
-     */
-    private static function buildMembershipNoticeDismissUrl(string $signature): string
-    {
-        $baseUrl = remove_query_arg([
-            self::MEMBERSHIP_NOTICE_DISMISS_QUERY_ARG,
-            self::MEMBERSHIP_NOTICE_STATE_QUERY_ARG,
-            '_wpnonce',
-        ]);
-
-        $url = add_query_arg([
-            self::MEMBERSHIP_NOTICE_DISMISS_QUERY_ARG => '1',
-            self::MEMBERSHIP_NOTICE_STATE_QUERY_ARG => $signature,
-        ], $baseUrl);
-
-        return wp_nonce_url($url, self::MEMBERSHIP_NOTICE_DISMISS_ACTION);
     }
 
     /**

@@ -1,4 +1,5 @@
 @use "partials/variables" as *;
+@use "partials/admin-notices";
 
 #adminmenu {
     #toplevel_page_cache-autopilot-invalidator,

@@ -181,6 +181,7 @@ class ComposerStaticInit602c25f1180c5a17f63cb8cd6b0ee2bb
         'Ekesto\\CacheWarmup\\Settings' => __DIR__ . '/../..' . '/src/Warmup/Settings.php',
         'Ekesto\\CacheWarmup\\Settings\\Actions\\AdminBarAction' => __DIR__ . '/../..' . '/src/Warmup/Settings/Actions/AdminBarAction.php',
         'Ekesto\\CacheWarmup\\Settings\\Actions\\RunNowAction' => __DIR__ . '/../..' . '/src/Warmup/Settings/Actions/RunNowAction.php',
+        'Ekesto\\CacheWarmup\\Settings\\Actions\\SitemapRefreshAction' => __DIR__ . '/../..' . '/src/Warmup/Settings/Actions/SitemapRefreshAction.php',
         'Ekesto\\CacheWarmup\\Settings\\AdminBarMenu' => __DIR__ . '/../..' . '/src/Warmup/Settings/AdminBarMenu.php',
         'Ekesto\\CacheWarmup\\Settings\\AdminPage' => __DIR__ . '/../..' . '/src/Warmup/Settings/AdminPage.php',
         'Ekesto\\CacheWarmup\\Settings\\PriorityPagesCache' => __DIR__ . '/../..' . '/src/Warmup/Settings/PriorityPagesCache.php',

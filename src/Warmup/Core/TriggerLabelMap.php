@@ -30,8 +30,8 @@ final class TriggerLabelMap
             'product' => 'Product update',
 
             // Elementor
-            'elementor_component' => 'Elementor component update',
-            'elementor_library' => 'Elementor template update',
+            'elementor_component' => 'Component update',
+            'elementor_library' => 'Template update',
 
             // Core structural
             'wp_template' => 'Template update',

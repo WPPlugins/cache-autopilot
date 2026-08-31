@@ -102,6 +102,15 @@ final class TriggerReasonResolver
      */
     private static function resolveTemplateIdentity(string $event, string $postType): ?string
     {
+        $globalWidgetEvents = [
+            'elementor_global_widget_change' => true,
+            'elementor_global_widget_change_fallback' => true,
+        ];
+
+        if (isset($globalWidgetEvents[$event])) {
+            return 'Global widget update';
+        }
+
         $templateEvents = [
             'template_change' => true,
             'elementor_template_change' => true,

@@ -816,6 +816,19 @@ final class InvalidationEngine
     }
 
     /**
+     * Resolve the invalidation reason for an Elementor library document type.
+     *
+     * @param string $templateType Normalized Elementor template type.
+     * @return string
+     */
+    private static function resolveElementorLibraryChangeReason(string $templateType): string
+    {
+        return $templateType === 'widget'
+            ? 'elementor_global_widget_change'
+            : 'elementor_template_change';
+    }
+
+    /**
      * Resolve presentation template type for Elementor library posts.
      *
      * @param \WP_Post $post Trigger post.
@@ -1935,7 +1948,7 @@ final class InvalidationEngine
      * Whether any enabled configured post type is configured for full flush mode.
      *
      * @param string[]         $configuredPostTypes Enabled configured post types.
-     * @param SettingsRepository $settingsRepository Settings repository.
+     * @param \Ekesto\CacheInvalidator\Settings\SettingsRepository $settingsRepository Settings repository.
      * @return bool
      */
     private static function hasFullFlushPostType(array $configuredPostTypes, \Ekesto\CacheInvalidator\Settings\SettingsRepository $settingsRepository): bool
@@ -2410,7 +2423,7 @@ final class InvalidationEngine
                 $post,
                 $result,
                 true,
-                'elementor_template_change'
+                self::resolveElementorLibraryChangeReason($templateType)
             );
             return;
         }
