@@ -18,7 +18,7 @@ final class ArchiveResolver
      *
      * Includes:
      * - post type archive (when available)
-     * - taxonomy term archives assigned to the post (publicly queryable taxonomies only)
+     * - assigned taxonomy term archives and their ancestors (publicly queryable taxonomies only)
      *
      * @param \WP_Post $post Changed post.
      * @param bool     $includeTaxonomyArchives Whether taxonomy archives should be included.
@@ -103,10 +103,11 @@ final class ArchiveResolver
 
     /**
      * Resolve archive outcomes for a single taxonomy term.
+     * Retain the native term URL separately from selector and filter targets.
      *
      * @param string $taxonomy Taxonomy slug.
      * @param int    $termId Term ID.
-     * @return array{urls:string[],has_selectors:bool,intent:string,targeted_empty:bool}
+     * @return array{urls:string[],has_selectors:bool,intent:string,targeted_empty:bool,term_url:string}
      */
     public static function resolveForTermOutcome(string $taxonomy, int $termId): array
     {
@@ -115,6 +116,7 @@ final class ArchiveResolver
         if ($taxonomy === '' || $termId <= 0) {
             return [
                 'urls' => [],
+                'term_url' => '',
                 'has_selectors' => false,
                 'intent' => SelectorResolver::INTENT_TARGETED,
                 'targeted_empty' => false,
@@ -123,6 +125,7 @@ final class ArchiveResolver
         if ($taxonomy === 'post_tag' && !self::hasEnabledTagTermArchiveHost()) {
             return [
                 'urls' => [],
+                'term_url' => '',
                 'has_selectors' => false,
                 'intent' => SelectorResolver::INTENT_TARGETED,
                 'targeted_empty' => false,
@@ -133,6 +136,7 @@ final class ArchiveResolver
         if (!$taxObj || empty($taxObj->publicly_queryable)) {
             return [
                 'urls' => [],
+                'term_url' => '',
                 'has_selectors' => false,
                 'intent' => SelectorResolver::INTENT_TARGETED,
                 'targeted_empty' => false,
@@ -143,6 +147,7 @@ final class ArchiveResolver
         if (is_wp_error($url) || !is_string($url) || $url === '') {
             return [
                 'urls' => [],
+                'term_url' => '',
                 'has_selectors' => false,
                 'intent' => SelectorResolver::INTENT_TARGETED,
                 'targeted_empty' => false,
@@ -189,6 +194,7 @@ final class ArchiveResolver
 
         return [
             'urls' => $urls,
+            'term_url' => !$hasSelectors && in_array($url, $urls, true) ? $url : '',
             'has_selectors' => $hasSelectors,
             'intent' => $intent,
             'targeted_empty' => $targetedEmpty,
@@ -272,7 +278,7 @@ final class ArchiveResolver
     }
 
     /**
-     * Resolve taxonomy archive URLs assigned to the post.
+     * Resolve archive URLs for assigned taxonomy terms and their ancestors.
      *
      * Only taxonomies with publicly_queryable=true are included.
      *
@@ -302,12 +308,25 @@ final class ArchiveResolver
                 continue;
             }
 
+            $archiveTerms = [];
             foreach ($terms as $term) {
                 if (!$term instanceof \WP_Term) {
                     continue;
                 }
 
-                $url = get_term_link($term);
+                $archiveTerms[(int) $term->term_id] = $term;
+                if (!empty($taxObj->hierarchical)) {
+                    foreach (get_ancestors((int) $term->term_id, (string) $taxonomy, 'taxonomy') as $ancestorId) {
+                        $ancestorId = absint($ancestorId);
+                        if ($ancestorId > 0 && !isset($archiveTerms[$ancestorId])) {
+                            $archiveTerms[$ancestorId] = $ancestorId;
+                        }
+                    }
+                }
+            }
+
+            foreach ($archiveTerms as $term) {
+                $url = get_term_link($term, (string) $taxonomy);
                 if (is_wp_error($url) || !is_string($url) || $url === '') {
                     continue;
                 }

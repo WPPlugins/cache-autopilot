@@ -7,6 +7,7 @@ use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\BreezeAdapter;
 use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\CacheEnablerAdapter;
 use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\FlyingPressAdapter;
 use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\LiteSpeedCacheAdapter;
+use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\WpFastestCacheAdapter;
 use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\WpRocketAdapter;
 use Ekesto\CacheInvalidator\InvalidatorRuntime;
 use Ekesto\CacheInvalidator\Support\Debug;
@@ -42,6 +43,7 @@ final class AdapterManager
             new FlyingPressAdapter(),
             new CacheEnablerAdapter(),
             new BreezeAdapter(),
+            // new WpFastestCacheAdapter(),
             // Future adapters go here.
         ];
 

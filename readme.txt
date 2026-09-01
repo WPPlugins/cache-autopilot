@@ -4,7 +4,7 @@ Tags: cache, cache purge, preload, cache clearing, performance
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.1.13
+Stable tag: 1.1.14
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -141,7 +141,8 @@ https://www.youtube.com/watch?v=oe0o5mSb1BY
 
 Cache Autopilot PRO adds automatic handling for builders, ecommerce, content relationships, multilingual sites, and scheduled refreshes:
 
-* **[Elementor (PRO)](https://wpcacheautopilot.com/docs/supported-integrations/#elementor)** — templates, global widgets, reusable components, display conditions, Theme Builder archive and single templates, and full nesting chain handling. Zero configuration for standard setups.
+* **[Elementor (PRO)](https://wpcacheautopilot.com/docs/supported-integrations/#elementor)** — detects reusable Elementor changes and resolves the affected frontend pages for templates, Global Widgets, reusable Components, display conditions, Theme Builder archive and single templates, and nested usage. Zero configuration for standard setups.
+  * [Watch targeted cache refresh for Elementor in action](https://www.youtube.com/watch?v=VfUHFH6KgyY)
 
 * **[WooCommerce (PRO)](https://wpcacheautopilot.com/docs/supported-integrations/#woocommerce)** — product pages, shop page, product archives, variations, grouped products, upsells, and cross-sells.
 
@@ -241,6 +242,12 @@ PRO adds Elementor, WooCommerce, ACF and advanced content relationships, multili
 
 [Compare free and PRO](https://wpcacheautopilot.com/free-vs-pro/).
 
+= Does the free version support Elementor Global Widgets, reusable Components? =
+
+No. Automatic Elementor support is available in Cache Autopilot PRO. It detects changes to reusable Elementor content, resolves the affected frontend pages, purges those URLs through the supported cache plugin, and can preload them again in the background.
+
+[Watch targeted cache refresh for Elementor in action](https://www.youtube.com/watch?v=VfUHFH6KgyY).
+
 == Screenshots ==
 
 1. Toggling Post Type Tabs in Cache Invalidator settings
@@ -253,6 +260,12 @@ PRO adds Elementor, WooCommerce, ACF and advanced content relationships, multili
 == Changelog ==
 
 Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.
+
+= 1.1.14 =
+*Release Date 1st September 2026*
+
+* Fix: Parent category pages now refresh after category edits and updates to content in child categories.
+* Fix: Category and tag pages now warm up after URL changes without waiting for sitemap updates.
 
 = 1.1.13 =
 *Release Date 31st August 2026*

@@ -13,6 +13,7 @@ use Ekesto\CacheInvalidator\Core\InvalidationEngine;
 use Ekesto\CacheInvalidator\InvalidatorRuntime;
 use Ekesto\CacheInvalidator\Core\PurgeCoordinator;
 use Ekesto\CacheInvalidator\Core\TrustDecider;
+use Ekesto\CacheInvalidator\Integrations\Multilingual\FanoutPolicy;
 use Ekesto\CacheInvalidator\Integrations\Multilingual\LanguageResolverFactory;
 use Ekesto\CacheInvalidator\Integrations\Multilingual\ResolverContext;
 use Ekesto\CacheInvalidator\Resolvers\ArchiveResolver;
@@ -413,6 +414,11 @@ final class TaxonomyInvalidationListener
         $termArchiveTargetedSelectorPresent = $termArchiveHasSelectors
             && $termArchiveIntent === SelectorResolver::INTENT_TARGETED;
         $termArchiveUrls = is_array($termArchiveOutcome['urls'] ?? null) ? $termArchiveOutcome['urls'] : [];
+        $termTrustedUrls = TrustDecider::trustedUrlsFromOriginUrls([
+            TrustDecider::ORIGIN_EDITED_TERM_ARCHIVE => $reason === 'term_edited'
+                ? [(string) ($termArchiveOutcome['term_url'] ?? '')]
+                : [],
+        ]);
         $termFinalCombinedTargetedEmpty = empty($immediateTargetPageIds) && empty($termArchiveUrls);
 
         if ($termArchiveTargetedSelectorPresent && $termFinalCombinedTargetedEmpty) {
@@ -452,10 +458,6 @@ final class TaxonomyInvalidationListener
                 'post_types' => $activeConfiguredPostTypes,
             ]);
 
-            $trustedUrls = TrustDecider::trustedUrlsFromOriginUrls([
-                TrustDecider::ORIGIN_TAXONOMY_ARCHIVES => $termArchiveUrls,
-            ]);
-
             $correlationId = EmissionHelper::getOrCreateRequestCorrelationId();
             AsyncInvalidationQueue::enqueue([
                 'trigger_kind' => 'taxonomy_term',
@@ -465,7 +467,7 @@ final class TaxonomyInvalidationListener
                 'trigger_language' => null,
                 'immediate_target_page_ids' => $immediateTargetPageIds,
                 'immediate_target_urls' => $termArchiveUrls,
-                'immediate_trusted_urls' => $trustedUrls,
+                'immediate_trusted_urls' => $termTrustedUrls,
                 'correlation_id' => $correlationId,
             ]);
             AsyncInvalidationQueue::schedule((int) ($asyncDecision['delay_seconds'] ?? Config::DEFAULT_ASYNC_DELAY_SECONDS));
@@ -477,7 +479,7 @@ final class TaxonomyInvalidationListener
                 'reason' => 'taxonomy_' . $reason,
                 'target_page_ids' => count($immediateTargetPageIds),
                 'target_urls' => count($termArchiveUrls),
-                'trusted_urls' => count($trustedUrls),
+                'trusted_urls' => count($termTrustedUrls),
                 'correlation_id' => $correlationId,
             ]);
 
@@ -503,7 +505,40 @@ final class TaxonomyInvalidationListener
         ]);
         // phpcs:enable WordPress.DB.SlowDBQuery.slow_db_query_tax_query
 
-        if (!is_array($posts) || empty($posts)) {
+        $handled = false;
+        if (is_array($posts) && !empty($posts)) {
+            Debug::log('Taxonomy term affects posts', [
+                'reason' => $reason,
+                'taxonomy' => $taxonomy,
+                'term_id' => $termId,
+                'post_count' => count($posts),
+                'sample' => array_slice(array_map('intval', $posts), 0, 10),
+            ]);
+
+            foreach ($posts as $postId) {
+                $postId = (int) $postId;
+                if (InvalidationEngine::wasProcessedInRequest($postId)) {
+                    continue;
+                }
+
+                $post = get_post($postId);
+                if (!$post instanceof \WP_Post) {
+                    continue;
+                }
+
+                $postHandled = self::invalidateForTaxonomyChange(
+                    $post,
+                    $reason,
+                    $taxonomy,
+                    $termArchiveUrls,
+                    $termTrustedUrls
+                );
+                $handled = $handled || $postHandled;
+            }
+        }
+
+        // Preserve the term target even when no eligible post needs processing.
+        if (!$handled) {
             $archiveUrls = $termArchiveUrls;
             if (empty($archiveUrls)) {
                 return;
@@ -514,11 +549,12 @@ final class TaxonomyInvalidationListener
                 return;
             }
 
+            $resolver = LanguageResolverFactory::create();
             $result = PurgeCoordinator::purgeTargets(
                 [],
                 $archiveUrls,
                 $adapter,
-                LanguageResolverFactory::create(),
+                $resolver,
                 null,
                 [
                     'trigger_class' => 'taxonomy',
@@ -535,12 +571,13 @@ final class TaxonomyInvalidationListener
                 return;
             }
             $fanoutLanguages = TrustDecider::normalizeStringList((array) ($result['fanout_languages'] ?? []));
-            $trustedUrls = TrustDecider::trustedUrlsFromOriginUrls([
-                TrustDecider::ORIGIN_TAXONOMY_ARCHIVES => $archiveUrls,
-            ]);
+            $trustedUrls = TrustDecider::intersectWithUrls(
+                FanoutPolicy::expandUrls($termTrustedUrls, $resolver, $fanoutLanguages),
+                $emittedUrls
+            );
             Debug::verbose('[ECI] untrusted origin', [
                 'origin' => 'archive',
-                'count' => count($archiveUrls),
+                'count' => count(array_diff($archiveUrls, $trustedUrls)),
             ]);
             $emissionPayload = EmissionBuilder::build($trustedUrls, $emittedUrls);
 
@@ -565,29 +602,6 @@ final class TaxonomyInvalidationListener
 
             return;
         }
-
-        Debug::log('Taxonomy term affects posts', [
-            'reason' => $reason,
-            'taxonomy' => $taxonomy,
-            'term_id' => $termId,
-            'post_count' => count($posts),
-            'sample' => array_slice(array_map('intval', $posts), 0, 10),
-        ]);
-
-        foreach ($posts as $postId) {
-            $postId = (int) $postId;
-
-            if (InvalidationEngine::wasProcessedInRequest($postId)) {
-                continue;
-            }
-
-            $post = get_post($postId);
-            if (!$post instanceof \WP_Post) {
-                continue;
-            }
-
-            self::invalidateForTaxonomyChange($post, $reason, $taxonomy);
-        }
     }
 
     /**
@@ -596,13 +610,20 @@ final class TaxonomyInvalidationListener
      * @param \WP_Post $post
      * @param string   $reason
      * @param string   $taxonomy
-     * @return void
+     * @param string[] $termArchiveUrls Edited term archive targets to retain.
+     * @param string[] $termTrustedUrls Native edited term URLs eligible for trust.
+     * @return bool Whether targeted emission or global invalidation handled the change.
      */
-    private static function invalidateForTaxonomyChange(\WP_Post $post, string $reason, string $taxonomy): void
-    {
+    private static function invalidateForTaxonomyChange(
+        \WP_Post $post,
+        string $reason,
+        string $taxonomy,
+        array $termArchiveUrls = [],
+        array $termTrustedUrls = []
+    ): bool {
         $adapter = AdapterManager::getActiveAdapter();
         if ($adapter === null) {
-            return;
+            return false;
         }
 
         $settingsRepository = InvalidatorRuntime::settingsRepository();
@@ -610,7 +631,7 @@ final class TaxonomyInvalidationListener
 
         $postType = sanitize_key((string) $post->post_type);
         if ($postType === '') {
-            return;
+            return false;
         }
 
         $asyncMode = (string) ($asyncDecision['async_mode'] ?? 'off');
@@ -689,12 +710,12 @@ final class TaxonomyInvalidationListener
                 $triggerLanguage,
                 $fullFlushConfiguredPostTypes
             );
-            return;
+            return true;
         }
 
         $activeConfiguredPostTypes = array_values(array_unique(array_filter($activeConfiguredPostTypes)));
         if (empty($activeConfiguredPostTypes)) {
-            return;
+            return false;
         }
 
         $ptObj = get_post_type_object($postType);
@@ -747,9 +768,10 @@ final class TaxonomyInvalidationListener
                     'fallback_reason' => 'selector_all',
                 ]
             );
-            return;
+            return true;
         }
 
+        $archiveUrls = TrustDecider::normalizeUrls(array_merge($archiveUrls, $termArchiveUrls));
         $archiveTargetedSelectorPresent = $archiveHasSelectors
             && $archiveIntent === SelectorResolver::INTENT_TARGETED;
         $finalCombinedTargetedEmpty = empty($targetPostIds) && empty($archiveUrls);
@@ -774,7 +796,7 @@ final class TaxonomyInvalidationListener
                     'fallback_reason' => 'selector_targeted_empty',
                 ]
             );
-            return;
+            return true;
         }
 
         $result = PurgeCoordinator::purgeTargets(
@@ -794,7 +816,7 @@ final class TaxonomyInvalidationListener
         );
         $purgedUrls = $result['emitted_urls'] ?? [];
         if (empty($purgedUrls)) {
-            return;
+            return false;
         }
         $fanoutLanguages = TrustDecider::normalizeStringList((array) ($result['fanout_languages'] ?? []));
         $trustedUrls = TrustDecider::trustedUrlsFromOriginUrls([
@@ -803,11 +825,16 @@ final class TaxonomyInvalidationListener
                 $resolver,
                 $fanoutLanguages
             ),
+            TrustDecider::ORIGIN_EDITED_TERM_ARCHIVE => FanoutPolicy::expandUrls(
+                $termTrustedUrls,
+                $resolver,
+                $fanoutLanguages
+            ),
         ]);
         $trustedUrls = TrustDecider::intersectWithUrls($trustedUrls, $purgedUrls);
         Debug::verbose('[ECI] trust classification', [
             'trusted' => count($trustedUrls),
-            'origin' => 'selected',
+            'origin' => $termTrustedUrls === [] ? 'selected' : 'selected,edited_term_archive',
         ]);
 
         $context = [
@@ -840,6 +867,7 @@ final class TaxonomyInvalidationListener
         );
 
         EmissionHelper::emit($emissionPayload['urls'], $context);
+        return true;
     }
 
     /**
