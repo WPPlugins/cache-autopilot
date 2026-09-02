@@ -6,11 +6,12 @@ namespace Ekesto\CacheInvalidator\Core\Relationships;
 use Ekesto\CacheInvalidator\Core\Contracts\RelationshipProviderInterface;
 
 /**
- * Lite-safe holder for the active relationship propagation provider.
+ * Edition-safe holder for the active relationship propagation provider.
  *
- * Defaults to {@see NullRelationshipProvider}. The premium build swaps in a real
- * provider via {@see self::setProvider()} from a strippable Pro registrar. This
- * holder never references the premium namespace.
+ * Defaults to {@see NullRelationshipProvider} before runtime registration. Core
+ * installs the native WooCommerce provider, then the premium registrar replaces
+ * it with the generic provider when entitled. This holder never references the
+ * premium namespace.
  */
 final class RelationshipProviderRegistry
 {
@@ -29,7 +30,7 @@ final class RelationshipProviderRegistry
     }
 
     /**
-     * Return the active provider, falling back to the Lite-safe no-op default.
+     * Return the active provider, falling back to the pre-registration no-op default.
      *
      * @return RelationshipProviderInterface
      */

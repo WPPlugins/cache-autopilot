@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Ekesto\CacheInvalidator\Resolvers;
 
 use Ekesto\CacheInvalidator\ContentVisibility;
-use Ekesto\CacheInvalidator\Core\FeatureFlags;
 use Ekesto\CacheInvalidator\Settings\SettingsRepository;
 use Ekesto\CacheInvalidator\Support\Debug;
 
@@ -24,12 +23,6 @@ final class PostTypeExpansionResolver
         array $configuredPostTypes,
         SettingsRepository $settingsRepository
     ): array {
-        // Additional Singular Post Types is a premium feature. In a Lite build the
-        // stored expand_post_types values are preserved but ignored at runtime.
-        if (!FeatureFlags::isPremium()) {
-            return [];
-        }
-
         $expandPostTypes = [];
 
         foreach ($configuredPostTypes as $configuredPostType) {
@@ -62,12 +55,6 @@ final class PostTypeExpansionResolver
      */
     public static function expandTargetPostIds(array $targetPostIds, array $expandPostTypes): array
     {
-        // Defense-in-depth: never apply premium expansion in a Lite build, even if
-        // a non-empty list reaches this method through another path.
-        if (!FeatureFlags::isPremium()) {
-            return ContentVisibility::normalizePostIds($targetPostIds);
-        }
-
         $targetPostIds = ContentVisibility::normalizePostIds($targetPostIds);
         $expandPostTypes = ContentVisibility::normalizePostTypes($expandPostTypes);
 

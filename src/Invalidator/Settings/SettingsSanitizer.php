@@ -177,12 +177,10 @@ final class SettingsSanitizer
                 ? $storedPostTypes[$slug]
                 : [];
 
-            foreach (['relationships', 'expand_post_types'] as $proKey) {
-                if (array_key_exists($proKey, $storedConfig)) {
-                    $config[$proKey] = $storedConfig[$proKey];
-                } else {
-                    unset($config[$proKey]);
-                }
+            if (array_key_exists('relationships', $storedConfig)) {
+                $config['relationships'] = $storedConfig['relationships'];
+            } else {
+                unset($config['relationships']);
             }
 
             $postTypes[$slug] = $config;

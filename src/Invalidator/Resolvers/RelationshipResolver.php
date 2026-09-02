@@ -10,8 +10,8 @@ use Ekesto\CacheInvalidator\Support\Debug;
  * Lite-safe facade for host-post resolution.
  *
  * Preserves the public static signature for existing call sites and delegates to
- * the registered relationship provider, which is a Lite-safe no-op unless the
- * premium relationship implementation is present. The Pro-only
+ * the registered relationship provider. Core resolves only native WooCommerce
+ * relationships; the premium provider replaces it for generic propagation. The Pro-only
  * `ekesto_ci_relationship_meta_keys` filter is never applied in this file.
  */
 final class RelationshipResolver

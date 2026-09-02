@@ -217,6 +217,7 @@ final class InvalidatorRuntime
             \Ekesto\CacheInvalidator\Listeners\MetaChangeInvalidationListener::class,
             \Ekesto\CacheInvalidator\Integrations\Forms\FormsManager::class,
             \Ekesto\CacheInvalidator\Async\AsyncInvalidationProcessor::class,
+            \Ekesto\CacheInvalidator\Core\WooCommerce\WooCommerceRegistrar::class,
         ];
 
         // Optional/premium modules are intentionally absent from stripped Lite
@@ -228,7 +229,6 @@ final class InvalidatorRuntime
             \Ekesto\CacheInvalidator\Pro\Access\ProAccessRegistrar::class,
             \Ekesto\CacheInvalidator\Pro\Timed\TimedInvalidationScheduler::class,
             \Ekesto\CacheInvalidator\Pro\Elementor\ProElementorRegistrar::class,
-            \Ekesto\CacheInvalidator\Pro\WooCommerce\ProWooCommerceRegistrar::class,
         ];
 
         // Core first, optional second: keeps registration order stable and ensures

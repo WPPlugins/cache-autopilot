@@ -23,7 +23,7 @@ final class WooCommerceIntegrationRegistry
     }
 
     /**
-     * Return the active provider, falling back to the Lite-safe no-op default.
+     * Return the active provider, falling back to the pre-registration no-op default.
      *
      * @return WooCommerceIntegrationInterface Active provider.
      */

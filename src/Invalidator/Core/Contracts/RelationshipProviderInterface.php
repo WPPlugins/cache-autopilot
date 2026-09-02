@@ -6,8 +6,9 @@ namespace Ekesto\CacheInvalidator\Core\Contracts;
 /**
  * Relationship propagation provider seam.
  *
- * Lite ships a no-op default implementation; the premium build registers a real
- * provider through {@see \Ekesto\CacheInvalidator\Core\Relationships\RelationshipProviderRegistry}.
+ * Core registers a narrow native WooCommerce provider; the premium build replaces
+ * it with the generic provider through
+ * {@see \Ekesto\CacheInvalidator\Core\Relationships\RelationshipProviderRegistry}.
  *
  * Only relationship *propagation* lives behind this seam. Settings/config graph
  * reads (configured/watched post types) and pure cycle validation stay Lite-safe

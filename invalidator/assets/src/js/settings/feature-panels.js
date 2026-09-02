@@ -35,5 +35,3 @@ export const MultilingualFanoutSlot = () => null;
 export const AccessControlSlot = () => null;
 
 export const ContentRelationshipsSectionSlot = () => null;
-
-export const PostTypeExpansionSectionSlot = () => null;

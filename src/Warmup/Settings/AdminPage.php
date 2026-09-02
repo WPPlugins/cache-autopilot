@@ -536,6 +536,7 @@ final class AdminPage
                 . esc_url(admin_url('admin-post.php'))
                 . '" hidden>'
                 . '<input type="hidden" name="action" value="' . esc_attr(SitemapRefreshAction::ACTION) . '">'
+                // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- wp_nonce_field() returns WordPress-generated hidden fields escaped internally.
                 . wp_nonce_field(SitemapRefreshAction::ACTION, '_wpnonce', true, false)
                 . '</form>';
         }

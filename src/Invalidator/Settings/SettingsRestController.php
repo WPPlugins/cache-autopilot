@@ -166,8 +166,8 @@ final class SettingsRestController
      * stripped. Keys with no stored value are dropped so Lite cannot introduce
      * them. All other (Lite-safe) settings are passed through untouched.
      *
-     * Frozen keys: post_types[*].relationships, post_types[*].expand_post_types,
-     * timed_invalidation, global_invalidation.multilingual_fanout_post_triggers_enabled,
+     * Frozen keys: post_types[*].relationships, timed_invalidation,
+     * global_invalidation.multilingual_fanout_post_triggers_enabled,
      * global_invalidation.multilingual_fanout_non_post_triggers_enabled.
      *
      * @param array<string,mixed> $toSave  Candidate settings about to be saved.

@@ -4,11 +4,11 @@ Tags: cache, cache purge, preload, cache clearing, performance
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.1.14
+Stable tag: 1.2.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Keeps WordPress cache fresh by purging affected pages, then preloading them safely in the background.
+Keeps WordPress cache fresh after changes by purging affected pages and preloading them safely in the background.
 
 == Description ==
 
@@ -45,6 +45,7 @@ Configure it once, then hand the site off. Your client publishes normally, and C
 = What you get with the free version =
 
 * **Zero-config Gutenberg & block theme support** — synced patterns, template parts, templates, Navigation and global styles.
+* **WooCommerce support** — keep product pages, the Shop page, product categories, tags, variations, upsells and grouped products fresh automatically.
 * **Classic theme support** — standard content works normally; custom layouts can be mapped through targeting and developer filters.
 * **Zero-config form plugin support** — refresh pages using a changed form from a supported plugin.
 * **Manual targeting** — explicitly choose which pages should refresh for selected content changes.
@@ -92,22 +93,50 @@ Cache Autopilot understands Gutenberg's structural model:
 
 Learn more about [Block Theme / Site Editor support](https://wpcacheautopilot.com/docs/supported-integrations/#gutenberg).
 
-**Manual targeting and developer filters**
+**Post type targeting and propagation**
 
-Some pages show dynamic lists or shared content outside a normal archive — a shortcode, Query Loop block, custom block, widget area, theme option output.
+Each configured post type can control how broadly Cache Autopilot refreshes affected content.
 
-Settings and developer filters let you define which pages refresh when that content or setting changes.
+**Target Mode**
+
+* **Selected pages** — always refresh specific pages when this post type changes.
+* **All pages** — refresh every published page.
+* **Purge all cache** — run a full cache purge and emit broad invalidation URLs.
+
+Additional targeting options can extend that behaviour:
+
+* **Post type archive URL** — include the post type archive when this post type contributes to invalidation.
+* **Taxonomy archive URLs** — include relevant category, tag, and custom taxonomy archives.
+* **Additional Singular Post Types** — always refresh all singular pages of selected post types when this post type changes, without relying on relationship detection.
+* **Taxonomy propagation** — refresh affected posts when taxonomy terms are updated or reassigned.
+* **Tag propagation** — optionally allow tags to participate in invalidation and propagation for the post type.
+
+Additional Singular Post Types is especially useful for dynamic or unpredictable output — for example Query Loops, shortcodes, custom blocks, plugin-generated content, or WooCommerce product pages containing dynamic Related Products.
+
+Developer filters extend targeting further for custom setups:
 
 * [Post changes](https://wpcacheautopilot.com/docs/developer-reference/#filter-ekesto_ci_post_selectors) — refresh selected pages when a specific post type changes.
 * [Option changes](https://wpcacheautopilot.com/docs/developer-reference/#filter-ekesto_ci_option_triggers) — refresh selected pages when specific WordPress options change.
 * [Widget/sidebar changes](https://wpcacheautopilot.com/docs/developer-reference/#filter-ekesto_ci_widget_selectors) — map widget areas or Classic theme templates to the pages that use them.
 * [Meta changes](https://wpcacheautopilot.com/docs/developer-reference/#filter-ekesto_ci_meta_change_post_types) — catch selected custom field updates from imports or integrations.
 
-View [developer reference](https://wpcacheautopilot.com/docs/developer-reference/).
+View the [developer reference](https://wpcacheautopilot.com/docs/developer-reference/).
 
-**Targeted cache clearing for standard content**
+**WooCommerce support**
 
-* Posts and custom post types — configured per post type.
+Cache Autopilot includes native WooCommerce awareness for product updates, variations, upsells, grouped products, the Shop page, and relevant product category and tag archives.
+
+By default, refreshes stay targeted to the product pages Cache Autopilot can identify as affected.
+
+For stores with dynamic product-page content such as WooCommerce Related Products, Cache Autopilot can refresh all product singles instead — while the rest of the site stays cached.
+
+Learn more about [WooCommerce support](https://wpcacheautopilot.com/docs/supported-integrations/#woocommerce).
+
+**Automatic targeting for standard content**
+
+Cache Autopilot automatically resolves common WordPress targets without manual mapping:
+
+* Posts and custom post types — the changed singular page.
 * Archive and taxonomy pages — post type archives, paginated archives, categories, tags, and custom taxonomy archives.
 * Comments — refresh affected content when comments change.
 
@@ -143,8 +172,6 @@ Cache Autopilot PRO adds automatic handling for builders, ecommerce, content rel
 
 * **[Elementor (PRO)](https://wpcacheautopilot.com/docs/supported-integrations/#elementor)** — detects reusable Elementor changes and resolves the affected frontend pages for templates, Global Widgets, reusable Components, display conditions, Theme Builder archive and single templates, and nested usage. Zero configuration for standard setups.
   * [Watch targeted cache refresh for Elementor in action](https://www.youtube.com/watch?v=VfUHFH6KgyY)
-
-* **[WooCommerce (PRO)](https://wpcacheautopilot.com/docs/supported-integrations/#woocommerce)** — product pages, shop page, product archives, variations, grouped products, upsells, and cross-sells.
 
 * **[ACF relationship propagation (PRO)](https://wpcacheautopilot.com/docs/supported-integrations/#advanced-custom-fields-acf)** — follows configured ACF relationship and post object fields across multi-level content chains such as Country → Venue → Event → Pages.
 
@@ -236,9 +263,17 @@ Yes. Purged URLs are preloaded in paced background batches, subject to WP-Cron a
 
 Where a complete mapping is required but cannot be resolved safely, Cache Autopilot can fall back to a broader purge and preload instead of risking stale pages.
 
+= Does Cache Autopilot support WooCommerce? =
+
+Yes. WooCommerce support is included in the free version.
+
+By default, Cache Autopilot keeps product refreshes targeted. For stores with dynamic product-page content such as WooCommerce Related Products, it can refresh all product singles instead — while the rest of the site stays cached.
+
+[Learn more about WooCommerce support](https://wpcacheautopilot.com/docs/supported-integrations/#woocommerce).
+
 = What does Cache Autopilot PRO add? =
 
-PRO adds Elementor, WooCommerce, ACF and advanced content relationships, multilingual support, timed cache refresh, and access-control options.
+PRO adds Elementor, ACF and advanced content relationships, multilingual support, timed cache refresh, access-control options, and additional developer extension points.
 
 [Compare free and PRO](https://wpcacheautopilot.com/free-vs-pro/).
 
@@ -260,6 +295,13 @@ No. Automatic Elementor support is available in Cache Autopilot PRO. It detects 
 == Changelog ==
 
 Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.
+
+= 1.2.0 =
+*Release Date 2nd September 2026*
+
+* **New: WooCommerce support is now included in Free.** Product changes refresh affected product, Shop, category, and tag pages — targeted by default, with optional all-product refresh for dynamic product-page content. [Learn more about WooCommerce support](https://wpcacheautopilot.com/docs/supported-integrations/#woocommerce).
+
+* **New: Additional Singular Post Types is now included in Free.** Refresh all singular pages of selected post types when broader coverage is needed. [Learn more](https://wpcacheautopilot.com/docs/cache-invalidator/#additional-singular-post-types).
 
 = 1.1.14 =
 *Release Date 1st September 2026*

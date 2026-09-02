@@ -3,12 +3,12 @@ import { Notice } from "@wordpress/components";
 import CustomSection from "../components/CustomSection";
 import PropagationPanel from "../components/PropagationPanel";
 import PageTargetsSelector from "../components/PageTargetsSelector";
+import PostTypeExpansionSection from "../components/PostTypeExpansionSection";
 import { NextToggleControl } from "../components/NextControls";
 import { isFullFlushTargetMode } from "../utils/targetMode";
 
 import {
   ContentRelationshipsSectionSlot,
-  PostTypeExpansionSectionSlot,
 } from "@cache-autopilot/invalidator-settings-feature-panels";
 
 const CACHE_INVALIDATOR_DOCS_URL =
@@ -178,10 +178,10 @@ export default function PostTypeTab({
           )}
 
           {!isFullFlushMode && !isNonPublic && (
-              <PostTypeExpansionSectionSlot
+              <PostTypeExpansionSection
                   initialOpen={shouldOpenPostTypeExpansion}
                   postTypeCatalog={publicPostTypes}
-                  relationships={selectedExpandPostTypes}
+                  selectedPostTypes={selectedExpandPostTypes}
                   onChange={handleExpandPostTypesChange}
               />
           )}

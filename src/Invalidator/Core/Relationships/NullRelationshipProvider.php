@@ -6,11 +6,10 @@ namespace Ekesto\CacheInvalidator\Core\Relationships;
 use Ekesto\CacheInvalidator\Core\Contracts\RelationshipProviderInterface;
 
 /**
- * Lite-safe default relationship provider.
+ * Pre-registration fallback relationship provider.
  *
- * Performs no relationship propagation: a Lite build has no relationship engine,
- * so every propagation query resolves to nothing. Configured/watched post-type
- * reads and cycle validation are handled by Lite-safe helpers, not this provider.
+ * Performs no relationship propagation until the core WooCommerce registrar (and,
+ * when available, the premium generic registrar) installs an active provider.
  */
 final class NullRelationshipProvider implements RelationshipProviderInterface
 {

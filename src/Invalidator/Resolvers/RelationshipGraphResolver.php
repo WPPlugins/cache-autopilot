@@ -14,8 +14,8 @@ use Ekesto\CacheInvalidator\Support\Debug;
  * Public static signatures are preserved for existing call sites. Configured /
  * watched post-type reads and cycle validation are Lite-safe and resolved here.
  * Propagation (resolveAffectedHosts / resolveRelationshipEdges) is delegated to
- * the registered relationship provider, which is a Lite-safe no-op unless the
- * premium relationship implementation is present. The Pro-only
+ * the registered relationship provider: Core handles only native WooCommerce
+ * edges and the premium provider handles generic relationships. The Pro-only
  * `ekesto_ci_relationship_meta_keys` filter is never applied in this file.
  */
 class RelationshipGraphResolver

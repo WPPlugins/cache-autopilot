@@ -57,11 +57,11 @@ final class FeatureFlags
     }
 
     /**
-     * Resolve all premium feature flags.
+     * Resolve all edition feature flags.
      *
-     * Flags backed by a dedicated premium provider use class_exists() for
-     * partial-strip robustness; the remainder fall back to isPremium(). In a full
-     * tree all are true; in a stripped Lite tree all are false.
+     * Premium flags use class_exists() for partial-strip robustness. Additional
+     * Singular Post Types is edition-independent and remains true in stripped
+     * Free builds.
      *
      * @return array<string,bool>
      */
@@ -73,7 +73,7 @@ final class FeatureFlags
             'relationships' => class_exists('Ekesto\\CacheInvalidator\\Pro\\Relationships\\ProRelationshipProvider'),
             'multilingual' => class_exists('Ekesto\\CacheInvalidator\\Pro\\Multilingual\\ProMultilingualProvider'),
             'timedInvalidation' => class_exists('Ekesto\\CacheInvalidator\\Pro\\Timed\\TimedInvalidationScheduler'),
-            'postTypeExpansion' => $premium,
+            'postTypeExpansion' => true,
             'accessControl' => $premium,
         ];
     }

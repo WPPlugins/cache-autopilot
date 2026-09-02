@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Ekesto\CacheInvalidator\Core\WooCommerce;
 
 /**
- * Lite-safe no-op WooCommerce provider.
+ * Pre-registration no-op WooCommerce provider.
  */
 final class NullWooCommerceIntegration implements WooCommerceIntegrationInterface
 {
