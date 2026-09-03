@@ -4,7 +4,7 @@ Tags: cache, cache purge, preload, cache clearing, performance
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.2.0
+Stable tag: 1.2.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -15,6 +15,12 @@ Keeps WordPress cache fresh after changes by purging affected pages and preloadi
 **Stop clearing the entire cache just because one thing changed.**
 
 Update content, and Cache Autopilot determines which frontend pages should refresh — then purges and preloads them in the background while keeping unaffected pages cached where possible.
+
+Watch the full 2-minute overview, or jump straight to the [integration demos](https://youtu.be/ExgS3oXsPbc?si=kuSqMk8xEDrkaygZ&t=51).
+
+https://www.youtube.com/watch?v=ExgS3oXsPbc
+
+*The video includes examples from both Cache Autopilot Free and PRO.*
 
 That means:
 
@@ -45,7 +51,7 @@ Configure it once, then hand the site off. Your client publishes normally, and C
 = What you get with the free version =
 
 * **Zero-config Gutenberg & block theme support** — synced patterns, template parts, templates, Navigation and global styles.
-* **WooCommerce support** — keep product pages, the Shop page, product categories, tags, variations, upsells and grouped products fresh automatically.
+* **WooCommerce support** — automatically refresh the Shop page, affected products, relevant categories and tags, and connected products such as variation parents, upsells and grouped products.
 * **Classic theme support** — standard content works normally; custom layouts can be mapped through targeting and developer filters.
 * **Zero-config form plugin support** — refresh pages using a changed form from a supported plugin.
 * **Manual targeting** — explicitly choose which pages should refresh for selected content changes.
@@ -162,13 +168,7 @@ Pages cleared by Cache Autopilot are queued for background preload:
 
 = Cache Autopilot PRO =
 
-Watch the full 100-second overview, or jump straight to the [integration demos](https://youtu.be/oe0o5mSb1BY?si=3Aa3JjP7l_ZO8cdj&t=39).
-
-*The video includes examples from both Cache Autopilot Free and PRO.*
-
-https://www.youtube.com/watch?v=oe0o5mSb1BY
-
-Cache Autopilot PRO adds automatic handling for builders, ecommerce, content relationships, multilingual sites, and scheduled refreshes:
+Cache Autopilot PRO adds automatic handling for builders, content relationships, multilingual sites, and scheduled refreshes:
 
 * **[Elementor (PRO)](https://wpcacheautopilot.com/docs/supported-integrations/#elementor)** — detects reusable Elementor changes and resolves the affected frontend pages for templates, Global Widgets, reusable Components, display conditions, Theme Builder archive and single templates, and nested usage. Zero configuration for standard setups.
   * [Watch targeted cache refresh for Elementor in action](https://www.youtube.com/watch?v=VfUHFH6KgyY)
@@ -205,7 +205,7 @@ Cache Autopilot PRO adds automatic handling for builders, ecommerce, content rel
 
 == Developer extension ==
 
-Cache Autopilot exposes filters at every major resolution decision, so developers can extend which pages refresh without touching plugin code.
+Cache Autopilot exposes developer filters for extending resolution with custom WordPress setups, without replacing the core targeting logic.
 
 View [developer reference](https://wpcacheautopilot.com/docs/developer-reference/).
 
@@ -295,6 +295,11 @@ No. Automatic Elementor support is available in Cache Autopilot PRO. It detects 
 == Changelog ==
 
 Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.
+
+= 1.2.1 =
+*Release Date 3rd September 2026*
+
+* Enhancement: Settings UI improvements.
 
 = 1.2.0 =
 *Release Date 2nd September 2026*

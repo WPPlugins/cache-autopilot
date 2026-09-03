@@ -15,7 +15,9 @@ final class TriggerKeyLabelMap
      */
     private const EXACT = [
         'cache_plugin_cleared' => 'Cache plugin cleared',
+        'elementor_clear_cache' => 'Elementor cache cleared',
         'widgets_change' => 'Widget change',
+        'switch_theme' => 'Theme switched',
         'manual_settings_general' => 'Manual cache refresh',
         'manual_admin_bar' => 'Manual cache refresh',
         // @deprecated Legacy alias from sanitize_key()-stripped manual trigger_event values.
@@ -38,6 +40,8 @@ final class TriggerKeyLabelMap
      */
     private const PREFIX = [
         'upgrade:' => 'System update',
+        'plugin_activated:' => 'Plugin activated',
+        'plugin_deactivated:' => 'Plugin deactivated',
     ];
 
     /**

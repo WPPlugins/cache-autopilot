@@ -31,6 +31,14 @@ final class TriggerReasonResolver
         if ($label === null) {
             $label = self::resolveTemplateIdentity($primaryEvent, $primaryPostType);
         }
+        if ($label === null && in_array($primaryClass, ['comment', 'cache_adapter'], true)) {
+            // For comments and adapter purges, trigger_post_type identifies the
+            // affected content rather than the action that initiated the run.
+            $label = self::resolvePrimaryEvent($primaryEvent);
+            if ($label === null) {
+                $label = self::resolvePrimaryClass($primaryClass);
+            }
+        }
         if ($label === null) {
             $label = TriggerLabelMap::forPostType($primaryPostType);
         }
@@ -185,6 +193,12 @@ final class TriggerReasonResolver
 
             case 'meta':
                 return 'Content update';
+
+            case 'option':
+                return 'Option update';
+
+            case 'cache_adapter':
+                return 'Targeted cache refresh';
 
             case 'form':
                 return 'Form update';
