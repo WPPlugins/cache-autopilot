@@ -174,7 +174,10 @@ final class Lifecycle
 
         $sitemaps = Repository::getSitemaps();
         if ($sitemaps !== []) {
-            Sitemap::scheduleMembershipRebuild(true);
+            Sitemap::scheduleMembershipRebuild(false, [
+                'source' => 'lifecycle_migration',
+                'hook' => 'plugins_loaded',
+            ]);
         }
     }
 

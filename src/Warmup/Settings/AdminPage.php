@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Ekesto\CacheWarmup\Settings;
 
-use Ekesto\CacheInvalidator\Settings as InvalidatorSettings;
 use Ekesto\CacheWarmup\WarmupRuntime;
 use Ekesto\CacheWarmup\Runner;
 use Ekesto\CacheWarmup\Settings;
@@ -29,108 +28,61 @@ final class AdminPage
     /** @var string|null */
     private static ?string $assetFailureMessage = null;
 
-    /** @var string|null Actual page hook returned by add_options_page/add_menu_page. */
+    /** @var string|null Actual page hook returned by add_options_page. */
     private static ?string $pageHook = null;
 
     /**
      * Add the plugin settings page.
-     *
-     * Admins: Settings submenu. Non-admins with access: top-level menu with logo icon.
      */
     public static function addMenuPage(): void
     {
-        if (self::currentUserIsAdmin()) {
-            $hook = add_options_page(
-                __('Cache Warmup', 'cache-autopilot'),
-                __('Cache Warmup', 'cache-autopilot'),
-                'read',
-                Settings::PAGE_SLUG,
-                [self::class, 'renderPage']
-            );
-            self::$pageHook = is_string($hook) && $hook !== '' ? $hook : null;
-            return;
-        }
-
         if (!Access::userCanManage()) {
             return;
         }
 
-        $hook = add_menu_page(
+        $hook = add_options_page(
             __('Cache Warmup', 'cache-autopilot'),
             __('Cache Warmup', 'cache-autopilot'),
             'read',
             Settings::PAGE_SLUG,
-            [self::class, 'renderPage'],
-            'none'
+            [self::class, 'renderPage']
         );
         self::$pageHook = is_string($hook) && $hook !== '' ? $hook : null;
     }
 
     /**
-     * Ensure WordPress applies menu_order filtering for non-admin ECW managers.
+     * Preserve the former custom-menu-order callback as a no-op.
      *
      * @param mixed $enabled Current custom menu-order flag.
      * @return bool
      */
     public static function enableCustomMenuOrder($enabled): bool
     {
-        if (!self::currentUserIsAdmin() && Access::userCanManage()) {
-            return true;
-        }
-
         return (bool) $enabled;
     }
 
     /**
-     * Move Cache Autopilot top-level menu entries together at the end for non-admin managers.
+     * Preserve the former menu-order callback as a no-op.
      *
      * @param mixed $menuOrder Current menu order payload.
      * @return mixed
      */
     public static function moveTopLevelMenuToEnd($menuOrder)
     {
-        if (self::currentUserIsAdmin() || !Access::userCanManage() || !is_array($menuOrder)) {
-            return $menuOrder;
-        }
-
-        $normalized = array_values(array_map('strval', $menuOrder));
-        $pluginSlugs = [Settings::PAGE_SLUG];
-        if (class_exists(InvalidatorSettings::class)) {
-            array_unshift($pluginSlugs, InvalidatorSettings::SETTINGS_PAGE_SLUG);
-        }
-
-        $presentPluginSlugs = array_values(
-            array_filter(
-                $pluginSlugs,
-                static fn(string $slug): bool => in_array($slug, $normalized, true)
-            )
-        );
-        if (empty($presentPluginSlugs)) {
-            return $menuOrder;
-        }
-
-        $withoutPluginSlugs = array_values(
-            array_filter(
-                $normalized,
-                static fn(string $item): bool => !in_array($item, $pluginSlugs, true)
-            )
-        );
-
-        return array_merge($withoutPluginSlugs, $presentPluginSlugs);
+        return $menuOrder;
     }
 
     /**
-     * Build a URL to this plugin's settings page, routing through the correct parent
-     * for the current user's admin status.
+     * Build a URL to this plugin's settings page.
      *
      * @param array<string,string> $args Extra query args merged into the URL.
      */
     public static function settingsPageUrl(array $args = []): string
     {
-        $base = self::currentUserIsAdmin()
-            ? admin_url('options-general.php')
-            : admin_url('admin.php');
-        return add_query_arg(array_merge(['page' => Settings::PAGE_SLUG], $args), $base);
+        return add_query_arg(
+            array_merge(['page' => Settings::PAGE_SLUG], $args),
+            admin_url('options-general.php')
+        );
     }
 
     /**
@@ -145,12 +97,6 @@ final class AdminPage
         $link = sprintf('<a href="%1$s">%2$s</a>', esc_url($url), __('Warmup Settings', 'cache-autopilot'));
         array_push($links, $link);
         return $links;
-    }
-
-    private static function currentUserIsAdmin(): bool
-    {
-        return (function_exists('is_super_admin') && is_super_admin())
-            || (function_exists('current_user_can') && current_user_can('manage_options'));
     }
 
     /**
@@ -389,15 +335,14 @@ final class AdminPage
     }
 
     /**
-     * Is $hook the hook for this plugin's settings page (submenu or top-level)?
+     * Is $hook the hook for this plugin's settings page?
      */
     private static function isPluginPageHook(string $hook): bool
     {
         if (self::$pageHook !== null && $hook === self::$pageHook) {
             return true;
         }
-        return $hook === 'settings_page_' . Settings::PAGE_SLUG
-            || $hook === 'toplevel_page_' . Settings::PAGE_SLUG;
+        return $hook === 'settings_page_' . Settings::PAGE_SLUG;
     }
 
     /**
@@ -419,7 +364,11 @@ final class AdminPage
             return;
         }
 
-        echo '<div class="notice notice-error"><p>' . esc_html(self::$assetFailureMessage) . '</p></div>';
+        echo '<div class="notice notice-error ekesto-cache-autopilot-notice"><p><strong>'
+            . esc_html__('Cache Autopilot — Cache Warmup:', 'cache-autopilot')
+            . '</strong> '
+            . esc_html(self::$assetFailureMessage)
+            . '</p></div>';
     }
 
     /**
@@ -441,7 +390,7 @@ final class AdminPage
         $docsUrl = self::SITEMAP_NOTICES_DOCS_URL;
 
         echo '<div id="' . esc_attr(self::MISSING_SITEMAP_NOTICE_ID) . '" class="notice notice-warning is-dismissible ekesto-cache-autopilot-notice ekesto-ecw-missing-sitemap-notice"><p><strong>'
-            . esc_html__('Cache Warmup:', 'cache-autopilot')
+            . esc_html__('Cache Autopilot — Cache Warmup:', 'cache-autopilot')
             . '</strong> '
             . esc_html__('No sitemap configured.', 'cache-autopilot')
             . '</p><p>'
@@ -493,8 +442,8 @@ final class AdminPage
             return;
         }
 
-        echo '<div class="notice notice-success is-dismissible"><p>'
-            . '<strong>' . esc_html__('Cache Warmup', 'cache-autopilot') . ':</strong> '
+        echo '<div class="notice notice-success is-dismissible ekesto-cache-autopilot-notice"><p>'
+            . '<strong>' . esc_html__('Cache Autopilot — Cache Warmup:', 'cache-autopilot') . '</strong> '
             . esc_html($message)
             . '</p></div>';
     }
@@ -522,7 +471,7 @@ final class AdminPage
         $noticeId = 'ekesto-ecw-membership-notice';
 
         echo '<div id="' . esc_attr($noticeId) . '" class="notice notice-warning is-dismissible ekesto-cache-autopilot-notice"><p><strong>'
-            . esc_html__('Cache Warmup:', 'cache-autopilot')
+            . esc_html__('Cache Autopilot — Cache Warmup:', 'cache-autopilot')
             . '</strong> '
             . esc_html($state['intro'])
             . '</p><p>'
@@ -591,11 +540,12 @@ final class AdminPage
         );
 
         if (self::isValidMembershipOption($saved)) {
+            $membershipAvailable = !array_key_exists('available', $saved) || $saved['available'] === true;
             $degraded = (($saved['degraded'] ?? false) === true);
             $lastError = trim((string) ($saved['last_error'] ?? ''));
             $lastErrorCode = sanitize_key((string) ($saved['last_error_code'] ?? ''));
 
-            if (!$degraded && $lastError === '') {
+            if ($membershipAvailable && !$degraded && $lastError === '') {
                 return null;
             }
 
@@ -606,12 +556,19 @@ final class AdminPage
                 $reason = __('Cache Warmup is using the sitemaps it could read. Pages listed only in unavailable sitemaps may be missed.', 'cache-autopilot');
             } elseif ($notFound) {
                 $intro = __('Configured sitemap could not be found.', 'cache-autopilot');
-                $reason = $degraded
-                    ? __('Cache Warmup built a temporary index from published pages. Full warmups still run, but sitemap-only pages may be missed. Check that the sitemap URL is correct and its provider is active.', 'cache-autopilot')
-                    : __('Cache Warmup is using the last usable sitemap index. Full warmups still run, but recent sitemap changes may not be included. Check that the sitemap URL is correct and its provider is active.', 'cache-autopilot');
+                if (!$membershipAvailable) {
+                    $reason = __('Cache Warmup could not build the page index. Targeted warmups may skip unverified URLs. Check that the sitemap URL is correct and its provider is active.', 'cache-autopilot');
+                } elseif ($degraded) {
+                    $reason = __('Cache Warmup built a temporary index from published pages. Full warmups still run, but sitemap-only pages may be missed. Check that the sitemap URL is correct and its provider is active.', 'cache-autopilot');
+                } else {
+                    $reason = __('Cache Warmup is using the last usable sitemap index. Full warmups still run, but recent sitemap changes may not be included. Check that the sitemap URL is correct and its provider is active.', 'cache-autopilot');
+                }
             } elseif ($degraded) {
                 $intro = __('Sitemap index is using fallback data.', 'cache-autopilot');
                 $reason = __('Cache Warmup could not read the sitemap, so it built a temporary index from published pages. Full warmups still run, but sitemap-only pages may be missed.', 'cache-autopilot');
+            } elseif (!$membershipAvailable) {
+                $intro = __('Sitemap index could not be prepared.', 'cache-autopilot');
+                $reason = __('Cache Warmup could not build the page index. Targeted warmups may skip unverified URLs until a rebuild succeeds.', 'cache-autopilot');
             } else {
                 $intro = __('Sitemap index could not refresh.', 'cache-autopilot');
                 $reason = __('Cache Warmup is using the last usable sitemap index. Full warmups still run, but recent sitemap changes may not be included yet.', 'cache-autopilot');
@@ -757,7 +714,7 @@ final class AdminPage
     {
         self::$assetFailureMessage = sprintf(
             /* translators: %s: comma-separated asset paths */
-            __('Cache Warmup settings assets are missing from this release package: %s', 'cache-autopilot'),
+            __('Settings assets are missing from this release package: %s', 'cache-autopilot'),
             implode(', ', $missingAssets)
         );
 

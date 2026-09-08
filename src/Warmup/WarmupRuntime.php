@@ -121,8 +121,6 @@ final class WarmupRuntime
         }
 
         add_action('admin_menu', [AdminPage::class, 'addMenuPage'], 20);
-        add_filter('custom_menu_order', [AdminPage::class, 'enableCustomMenuOrder'], PHP_INT_MAX);
-        add_filter('menu_order', [AdminPage::class, 'moveTopLevelMenuToEnd'], PHP_INT_MAX);
         add_action('admin_enqueue_scripts', [AdminPage::class, 'enqueueAdminAssets']);
         add_action('admin_notices', [AdminPage::class, 'renderAdminNotices']);
         add_filter('removable_query_args', [AdminPage::class, 'addRemovableNoticeQueryArgs']);

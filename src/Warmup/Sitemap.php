@@ -676,6 +676,10 @@ final class Sitemap
             return null;
         }
 
+        if (!self::membershipIsAvailable($saved)) {
+            return null;
+        }
+
         $keys = array_values(array_filter(
             $saved['set'],
             static fn($key): bool => is_string($key) && $key !== ''
@@ -717,6 +721,10 @@ final class Sitemap
             return [];
         }
 
+        if (!self::membershipIsAvailable($saved)) {
+            return [];
+        }
+
         $urls = [];
         foreach ($saved['urls'] as $url) {
             $canon = self::canonicalizeWithContract((string) $url);
@@ -739,6 +747,7 @@ final class Sitemap
      * @param bool $degraded Whether the snapshot uses degraded fallback data.
      * @param string|null $lastError Optional last rebuild error.
      * @param string|null $lastErrorCode Optional stable last rebuild failure code.
+     * @param bool $available Whether the payload contains usable membership data.
      * @return void
      */
     private static function persistSitemapUrlSet(
@@ -747,9 +756,10 @@ final class Sitemap
         string $source = 'sitemap',
         bool $degraded = false,
         ?string $lastError = null,
-        ?string $lastErrorCode = null
+        ?string $lastErrorCode = null,
+        bool $available = true
     ): void {
-        self::$sitemapUrlSet = $set;
+        self::$sitemapUrlSet = $available ? $set : null;
 
         $canonicalUrls = [];
         foreach ($urls as $url) {
@@ -771,9 +781,10 @@ final class Sitemap
             'set' => array_keys($set),
             'urls' => $urlList,
             'url_count' => count($urlList),
-            'built_at' => gmdate('c'),
+            'built_at' => $available ? gmdate('c') : null,
             'sitemaps_hash' => SitemapSnapshotService::hashSitemapUrls(Repository::getSitemaps()),
             'source' => $source,
+            'available' => $available,
             'degraded' => $degraded,
             'last_error' => $lastError,
             'last_error_code' => $lastErrorCode,
@@ -785,6 +796,7 @@ final class Sitemap
         Debug::log('Sitemap::membership_persisted', [
             'count' => count($urlList),
             'source' => $source,
+            'available' => $available,
             'degraded' => $degraded,
         ]);
         Debug::log('[Sitemap] membership_size_bytes', [
@@ -793,9 +805,11 @@ final class Sitemap
             'url_count' => count($urlList),
             'set_size' => count($set),
             'source' => $source,
+            'available' => $available,
         ]);
         Debug::log('[Sitemap] membership_state_snapshot', [
             'source' => $source,
+            'available' => $available,
             'degraded' => $degraded,
             'url_count' => count($urlList),
             'set_size' => count($set),
@@ -818,8 +832,12 @@ final class Sitemap
             update_option(self::MEMBERSHIP_REBUILD_NEEDED_OPTION, '1', false);
         }
 
-        if (!$force && wp_next_scheduled(self::MEMBERSHIP_REBUILD_HOOK)) {
-            return;
+        if (wp_next_scheduled(self::MEMBERSHIP_REBUILD_HOOK)) {
+            if (!$force) {
+                return;
+            }
+
+            wp_clear_scheduled_hook(self::MEMBERSHIP_REBUILD_HOOK);
         }
 
         // WP-Cron execution is traffic-driven and non-deterministic; this sets earliest eligibility.
@@ -828,7 +846,10 @@ final class Sitemap
             $scheduledAt,
             self::MEMBERSHIP_REBUILD_HOOK
         );
-        set_transient(self::MEMBERSHIP_REBUILD_SCHEDULED_AT_KEY, (string) $scheduledAt, DAY_IN_SECONDS);
+        set_transient(self::MEMBERSHIP_REBUILD_SCHEDULED_AT_KEY, [
+            'scheduled_at' => $scheduledAt,
+            'expected_delay' => self::MEMBERSHIP_REBUILD_DELAY_SECONDS,
+        ], DAY_IN_SECONDS);
 
         Debug::log('[Sitemap] rebuild_scheduled', [
             'delay' => self::MEMBERSHIP_REBUILD_DELAY_SECONDS,
@@ -852,7 +873,10 @@ final class Sitemap
         update_option(self::MEMBERSHIP_REBUILD_NEEDED_OPTION, '1', false);
         wp_clear_scheduled_hook(self::MEMBERSHIP_REBUILD_HOOK);
         wp_schedule_single_event($scheduledAt, self::MEMBERSHIP_REBUILD_HOOK);
-        set_transient(self::MEMBERSHIP_REBUILD_SCHEDULED_AT_KEY, (string) $scheduledAt, DAY_IN_SECONDS);
+        set_transient(self::MEMBERSHIP_REBUILD_SCHEDULED_AT_KEY, [
+            'scheduled_at' => $scheduledAt,
+            'expected_delay' => 0,
+        ], DAY_IN_SECONDS);
 
         Debug::log('[Sitemap] rebuild_scheduled', [
             'delay' => 0,
@@ -940,15 +964,27 @@ final class Sitemap
     public static function executeMembershipRebuild(): void
     {
         $scheduledAtRaw = get_transient(self::MEMBERSHIP_REBUILD_SCHEDULED_AT_KEY);
-        $scheduledAt = is_numeric($scheduledAtRaw) ? (int) $scheduledAtRaw : null;
+        $scheduledAt = null;
+        $expectedDelay = self::MEMBERSHIP_REBUILD_DELAY_SECONDS;
+        if (is_array($scheduledAtRaw)) {
+            $scheduledAt = isset($scheduledAtRaw['scheduled_at']) && is_numeric($scheduledAtRaw['scheduled_at'])
+                ? (int) $scheduledAtRaw['scheduled_at']
+                : null;
+            $expectedDelay = isset($scheduledAtRaw['expected_delay']) && is_numeric($scheduledAtRaw['expected_delay'])
+                ? max(0, (int) $scheduledAtRaw['expected_delay'])
+                : self::MEMBERSHIP_REBUILD_DELAY_SECONDS;
+        } elseif (is_numeric($scheduledAtRaw)) {
+            // Backward compatibility for events scheduled before timing context became structured.
+            $scheduledAt = (int) $scheduledAtRaw;
+        }
         $executedAt = time();
         $rebuildNeeded = get_option(self::MEMBERSHIP_REBUILD_NEEDED_OPTION, false) === '1';
 
         Debug::log('[Sitemap] rebuild_execution_timing', [
             'scheduled_at' => $scheduledAt,
             'executed_at' => $executedAt,
-            'delta_seconds' => ($scheduledAt !== null) ? max(0, $executedAt - $scheduledAt) : null,
-            'expected_delay' => self::MEMBERSHIP_REBUILD_DELAY_SECONDS,
+            'delta_seconds' => ($scheduledAt !== null) ? $executedAt - $scheduledAt : null,
+            'expected_delay' => $expectedDelay,
         ]);
 
         if (get_transient(self::MEMBERSHIP_REBUILD_LOCK_KEY)) {
@@ -980,7 +1016,13 @@ final class Sitemap
             $newHash = SitemapSnapshotService::hashSitemapUrls($sitemaps);
 
             // Config-only rebuilds may short-circuit; lifecycle-driven rebuilds must refresh membership.
-            if (!$rebuildNeeded && $existingValidation['valid'] && $newHash !== '' && $previousHash === $newHash) {
+            if (
+                !$rebuildNeeded
+                && $existingValidation['valid']
+                && self::membershipIsAvailable($existing)
+                && $newHash !== ''
+                && $previousHash === $newHash
+            ) {
                 Debug::log('[Sitemap] rebuild_skipped_hash_match', [
                     'new_hash' => $newHash,
                     'previous_hash' => $previousHash,
@@ -1020,7 +1062,11 @@ final class Sitemap
                 $fallbackError = 'Sitemap refresh failed; using published pages fallback';
 
                 if ($fallbackUrls !== []) {
-                    if (!$existingValidation['valid'] || !empty($existing['degraded'])) {
+                    if (
+                        !$existingValidation['valid']
+                        || !self::membershipIsAvailable($existing)
+                        || !empty($existing['degraded'])
+                    ) {
                         Debug::warn('[Sitemap] rebuild_fallback_used', [
                             'reason' => $resolutionErrorCode,
                             'fallback_count' => count($fallbackUrls),
@@ -1055,10 +1101,22 @@ final class Sitemap
                     return;
                 }
 
-                self::updateMembershipLastError(
-                    'Sitemap fetch failed and fallback URLs were empty',
-                    $resolutionErrorCode
-                );
+                if ($existingValidation['valid']) {
+                    self::updateMembershipLastError(
+                        'Sitemap fetch failed and fallback URLs were empty',
+                        $resolutionErrorCode
+                    );
+                } else {
+                    self::persistSitemapUrlSet(
+                        [],
+                        [],
+                        'unavailable',
+                        false,
+                        'Sitemap fetch failed and fallback URLs were empty',
+                        $resolutionErrorCode,
+                        false
+                    );
+                }
                 Debug::error('[Sitemap] rebuild_failed', [
                     'reason' => $resolutionErrorCode,
                     'had_fetch_errors' => self::hadFetchErrors(),
@@ -1228,6 +1286,19 @@ final class Sitemap
             'valid' => true,
             'reason' => '',
         ];
+    }
+
+    /**
+     * Return whether a valid payload contains usable membership data.
+     *
+     * Payloads written before the availability flag was introduced remain usable.
+     *
+     * @param array<string,mixed> $data Valid membership payload.
+     * @return bool Whether membership checks may use the stored set.
+     */
+    private static function membershipIsAvailable(array $data): bool
+    {
+        return !array_key_exists('available', $data) || $data['available'] === true;
     }
 
     /**

@@ -95,6 +95,7 @@ class ComposerStaticInit602c25f1180c5a17f63cb8cd6b0ee2bb
         'Ekesto\\CacheInvalidator\\Integrations\\Caching\\Adapters\\CacheEnablerAdapter' => __DIR__ . '/../..' . '/src/Invalidator/Integrations/Caching/Adapters/CacheEnablerAdapter.php',
         'Ekesto\\CacheInvalidator\\Integrations\\Caching\\Adapters\\FlyingPressAdapter' => __DIR__ . '/../..' . '/src/Invalidator/Integrations/Caching/Adapters/FlyingPressAdapter.php',
         'Ekesto\\CacheInvalidator\\Integrations\\Caching\\Adapters\\LiteSpeedCacheAdapter' => __DIR__ . '/../..' . '/src/Invalidator/Integrations/Caching/Adapters/LiteSpeedCacheAdapter.php',
+        'Ekesto\\CacheInvalidator\\Integrations\\Caching\\Adapters\\SiteGroundSpeedOptimizerAdapter' => __DIR__ . '/../..' . '/src/Invalidator/Integrations/Caching/Adapters/SiteGroundSpeedOptimizerAdapter.php',
         'Ekesto\\CacheInvalidator\\Integrations\\Caching\\Adapters\\W3TotalCacheAdapter' => __DIR__ . '/../..' . '/src/Invalidator/Integrations/Caching/Adapters/W3TotalCacheAdapter.php',
         'Ekesto\\CacheInvalidator\\Integrations\\Caching\\Adapters\\WpFastestCacheAdapter' => __DIR__ . '/../..' . '/src/Invalidator/Integrations/Caching/Adapters/WpFastestCacheAdapter.php',
         'Ekesto\\CacheInvalidator\\Integrations\\Caching\\Adapters\\WpRocketAdapter' => __DIR__ . '/../..' . '/src/Invalidator/Integrations/Caching/Adapters/WpRocketAdapter.php',

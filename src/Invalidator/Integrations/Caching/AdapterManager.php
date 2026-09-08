@@ -7,6 +7,7 @@ use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\BreezeAdapter;
 use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\CacheEnablerAdapter;
 use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\FlyingPressAdapter;
 use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\LiteSpeedCacheAdapter;
+use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\SiteGroundSpeedOptimizerAdapter;
 use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\WpFastestCacheAdapter;
 use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\WpRocketAdapter;
 use Ekesto\CacheInvalidator\InvalidatorRuntime;
@@ -36,14 +37,17 @@ final class AdapterManager
         }
 
         self::$adapters = [
-            // Only adapters with deterministic URL-level purge support are registered.
-            // Legacy / non-deterministic adapters intentionally excluded.
+            // Registered adapters must expose URL-level purge support.
+            // Legacy adapters without URL purge APIs remain excluded.
             new LiteSpeedCacheAdapter(),
             new WpRocketAdapter(),
             new FlyingPressAdapter(),
             new CacheEnablerAdapter(),
             new BreezeAdapter(),
+            // waiting for new release with URL purge support
             // new WpFastestCacheAdapter(),
+            // Registered for live compatibility testing; its URL API also purges child paths.
+            // new SiteGroundSpeedOptimizerAdapter(),
             // Future adapters go here.
         ];
 

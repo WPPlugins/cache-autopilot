@@ -18,6 +18,7 @@ final class Lifecycle
     private const TIMED_SYNC_REQUIRED_OPTION = 'ekesto_eci_timed_sync_required';
     private const UPGRADE_LOCK_OPTION = 'ekesto_eci_upgrade_lock';
     private const UPGRADE_LOCK_TTL = 30;
+    private const ELEMENTOR_PRESENTATION_SETTLEMENT_HOOK = 'ekesto_eci_elementor_presentation_settlement';
 
     /**
      * Register lifecycle hooks.
@@ -51,6 +52,7 @@ final class Lifecycle
     public static function deactivate(): void
     {
         wp_clear_scheduled_hook('ekesto_eci_process_queue');
+        wp_clear_scheduled_hook(self::ELEMENTOR_PRESENTATION_SETTLEMENT_HOOK);
         delete_transient('ekesto_eci_timed_sync_done');
     }
 
@@ -65,6 +67,7 @@ final class Lifecycle
         self::deletePluginOptions();
         self::deletePluginTransients();
         wp_clear_scheduled_hook('ekesto_eci_process_queue');
+        wp_clear_scheduled_hook(self::ELEMENTOR_PRESENTATION_SETTLEMENT_HOOK);
         self::clearTimedInvalidationSchedules();
     }
 

@@ -69,6 +69,7 @@ return array(
     'Ekesto\\CacheInvalidator\\Integrations\\Caching\\Adapters\\CacheEnablerAdapter' => $baseDir . '/src/Invalidator/Integrations/Caching/Adapters/CacheEnablerAdapter.php',
     'Ekesto\\CacheInvalidator\\Integrations\\Caching\\Adapters\\FlyingPressAdapter' => $baseDir . '/src/Invalidator/Integrations/Caching/Adapters/FlyingPressAdapter.php',
     'Ekesto\\CacheInvalidator\\Integrations\\Caching\\Adapters\\LiteSpeedCacheAdapter' => $baseDir . '/src/Invalidator/Integrations/Caching/Adapters/LiteSpeedCacheAdapter.php',
+    'Ekesto\\CacheInvalidator\\Integrations\\Caching\\Adapters\\SiteGroundSpeedOptimizerAdapter' => $baseDir . '/src/Invalidator/Integrations/Caching/Adapters/SiteGroundSpeedOptimizerAdapter.php',
     'Ekesto\\CacheInvalidator\\Integrations\\Caching\\Adapters\\W3TotalCacheAdapter' => $baseDir . '/src/Invalidator/Integrations/Caching/Adapters/W3TotalCacheAdapter.php',
     'Ekesto\\CacheInvalidator\\Integrations\\Caching\\Adapters\\WpFastestCacheAdapter' => $baseDir . '/src/Invalidator/Integrations/Caching/Adapters/WpFastestCacheAdapter.php',
     'Ekesto\\CacheInvalidator\\Integrations\\Caching\\Adapters\\WpRocketAdapter' => $baseDir . '/src/Invalidator/Integrations/Caching/Adapters/WpRocketAdapter.php',

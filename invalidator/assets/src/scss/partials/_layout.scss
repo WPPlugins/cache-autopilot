@@ -1,7 +1,6 @@
 @use "variables" as *;
 
-body.settings_page_cache-autopilot-invalidator,
-body.toplevel_page_cache-autopilot-invalidator {
+body.settings_page_cache-autopilot-invalidator {
     #wpcontent {
         padding-left: 0;
     }

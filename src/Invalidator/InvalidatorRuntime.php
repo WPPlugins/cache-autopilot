@@ -108,24 +108,16 @@ final class InvalidatorRuntime
     }
 
     /**
-     * Build a URL to the plugin's settings page, routing through the correct parent
-     * based on the current user's admin status.
-     *
-     * Admins land on `options-general.php?page=<slug>`; non-admins with access
-     * land on `admin.php?page=<slug>` (the top-level menu entry).
+     * Build a URL to the plugin's settings page.
      *
      * @param array<string,string> $args Extra query args merged into the URL.
      */
     public static function settingsPageUrl(array $args = []): string
     {
-        $isAdmin = (function_exists('is_super_admin') && is_super_admin())
-            || (function_exists('current_user_can') && current_user_can('manage_options'));
-
-        $base = $isAdmin
-            ? admin_url('options-general.php')
-            : admin_url('admin.php');
-
-        return add_query_arg(array_merge(['page' => Settings::SETTINGS_PAGE_SLUG], $args), $base);
+        return add_query_arg(
+            array_merge(['page' => Settings::SETTINGS_PAGE_SLUG], $args),
+            admin_url('options-general.php')
+        );
     }
 
     /**

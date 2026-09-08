@@ -38,38 +38,47 @@ final class SettingsAdminPage
     /**
      * Registers the settings page.
      *
-     * Admins get the traditional Settings submenu. Non-admins with access
-     * get a top-level menu item with the plugin logo as icon.
-     *
      * @return void
      */
     public function registerSettingsPage(): void
     {
-        if (self::currentUserIsAdmin()) {
-            $hook = add_options_page(
-                __('Cache Invalidator', 'cache-autopilot'),
-                __('Cache Invalidator', 'cache-autopilot'),
-                'read',
-                Settings::SETTINGS_PAGE_SLUG,
-                [$this, 'renderPage']
-            );
-            $this->pageHook = is_string($hook) && $hook !== '' ? $hook : null;
-            return;
-        }
-
         if (!AccessControl::userCanManage()) {
             return;
         }
 
-        $hook = add_menu_page(
+        $hook = add_options_page(
             __('Cache Invalidator', 'cache-autopilot'),
             __('Cache Invalidator', 'cache-autopilot'),
             'read',
             Settings::SETTINGS_PAGE_SLUG,
-            [$this, 'renderPage'],
-            'none'
+            [$this, 'renderPage']
         );
         $this->pageHook = is_string($hook) && $hook !== '' ? $hook : null;
+        if ($this->pageHook !== null) {
+            add_filter('submenu_file', [$this, 'selectSettingsSubmenu'], 10, 2);
+        }
+    }
+
+    /**
+     * Keep the Invalidator submenu selected when WordPress opens it through admin.php.
+     *
+     * @param mixed  $submenuFile Current submenu file.
+     * @param string $parentFile Current parent file.
+     * @return mixed
+     */
+    public function selectSettingsSubmenu($submenuFile, string $parentFile)
+    {
+        global $plugin_page;
+
+        if (
+            $parentFile === 'options-general.php'
+            && is_string($plugin_page)
+            && $plugin_page === Settings::SETTINGS_PAGE_SLUG
+        ) {
+            return Settings::SETTINGS_PAGE_SLUG;
+        }
+
+        return $submenuFile;
     }
 
     /**
@@ -304,8 +313,9 @@ final class SettingsAdminPage
 
         if ($this->assetsMissingNoticeShown) {
             printf(
-                '<div class="notice notice-error"><p>%1$s</p></div>',
-                esc_html__('Cache Invalidator settings assets are missing from the plugin package. Reinstall or redeploy the plugin build artifacts.', 'cache-autopilot')
+                '<div class="notice notice-error ekesto-cache-autopilot-notice"><p><strong>%1$s</strong> %2$s</p></div>',
+                esc_html__('Cache Autopilot — Cache Invalidator:', 'cache-autopilot'),
+                esc_html__('Settings assets are missing from the plugin package. Reinstall or redeploy the plugin build artifacts.', 'cache-autopilot')
             );
         }
 
@@ -318,7 +328,7 @@ final class SettingsAdminPage
                 '<p>%3$s</p>' .
                 '<div class="ekesto-cache-autopilot-notice__actions"><a href="%4$s" class="button button-secondary">%5$s</a></div>' .
                 '</div>',
-                esc_html__('Cache Invalidator:', 'cache-autopilot'),
+                esc_html__('Cache Autopilot — Cache Invalidator:', 'cache-autopilot'),
                 esc_html__('The main switch is OFF.', 'cache-autopilot'),
                 esc_html__('All Cache Autopilot invalidation is disabled until re-enabled in settings.', 'cache-autopilot'),
                 esc_url($settingsUrl),
@@ -356,10 +366,11 @@ final class SettingsAdminPage
         }
 
         printf(
-            '<div id="%1$s" class="notice notice-warning %2$s"><p><strong>%3$s</strong> %4$s</p><p><a href="%5$s" class="button-link" target="_blank" rel="noopener noreferrer">%6$s</a></p></div>',
+            '<div id="%1$s" class="notice notice-warning %2$s ekesto-cache-autopilot-notice"><p><strong>%3$s</strong> %4$s</p>' .
+            '<div class="ekesto-cache-autopilot-notice__actions"><span><a href="%5$s" target="_blank" rel="noopener noreferrer">%6$s</a></span></div></div>',
             esc_attr(self::MISSING_CACHE_ADAPTER_NOTICE_ID),
             esc_attr('ekesto-eci-missing-cache-adapter-notice'),
-            esc_html__('Cache Invalidator:', 'cache-autopilot'),
+            esc_html__('Cache Autopilot — Cache Invalidator:', 'cache-autopilot'),
             esc_html__('No supported caching plugin detected. Cache purges will not run until a compatible cache plugin is installed and activated.', 'cache-autopilot'),
             esc_url(self::SUPPORTED_CACHE_ADAPTERS_DOCS_URL),
             esc_html__('Supported cache plugins', 'cache-autopilot') . ' ↗'
@@ -413,8 +424,9 @@ final class SettingsAdminPage
         );
 
         printf(
-            '<div class="notice notice-info"><p><strong>%1$s</strong>: %2$s</p><p><strong>%3$s</strong></p><p>%4$s</p><p><a href="%5$s" class="button button-secondary">%6$s</a> <a href="%7$s" class="button-link">%8$s</a></p></div>',
-            esc_html__('Cache Invalidator', 'cache-autopilot'),
+            '<div class="notice notice-info ekesto-cache-autopilot-notice"><p><strong>%1$s</strong> %2$s</p><p><strong>%3$s</strong></p><p>%4$s</p>' .
+            '<div class="ekesto-cache-autopilot-notice__actions"><a href="%5$s" class="button button-secondary">%6$s</a><span><a href="%7$s">%8$s</a></span></div></div>',
+            esc_html__('Cache Autopilot — Cache Invalidator:', 'cache-autopilot'),
             esc_html__('New post types available:', 'cache-autopilot'),
             esc_html(implode(', ', $labels)),
             esc_html__('Review them in Post Type Tabs.', 'cache-autopilot'),

@@ -4,7 +4,7 @@ Tags: cache, cache purge, preload, cache clearing, performance
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.2.1
+Stable tag: 1.3.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -67,6 +67,7 @@ Cache Autopilot currently works with:
 * [LiteSpeed Cache](https://wordpress.org/plugins/litespeed-cache/) (Free)
 * [Cache Enabler](https://wordpress.org/plugins/cache-enabler/) (Free)
 * [Breeze](https://wordpress.org/plugins/breeze/) (Free)
+* [WP Fastest Cache](https://wordpress.org/plugins/wp-fastest-cache/) – support ready, awaiting their next release
 * [FlyingPress](https://flyingpress.com/)
 * [WP Rocket](https://wp-rocket.me/)
 
@@ -170,7 +171,7 @@ Pages cleared by Cache Autopilot are queued for background preload:
 
 Cache Autopilot PRO adds automatic handling for builders, content relationships, multilingual sites, and scheduled refreshes:
 
-* **[Elementor (PRO)](https://wpcacheautopilot.com/docs/supported-integrations/#elementor)** — detects reusable Elementor changes and resolves the affected frontend pages for templates, Global Widgets, reusable Components, display conditions, Theme Builder archive and single templates, and nested usage. Zero configuration for standard setups.
+* **[Elementor (PRO)](https://wpcacheautopilot.com/docs/supported-integrations/#elementor)** — **Elementor 4.3 ready**, with support for Atomic Default Styles, Global Classes, reusable Components, Global Widgets, templates, alternate Loop Grid templates, display conditions, Theme Builder archive and single templates, nested usage, and Elementor MCP workflows. Zero configuration for standard setups.
   * [Watch targeted cache refresh for Elementor in action](https://www.youtube.com/watch?v=VfUHFH6KgyY)
 
 * **[ACF relationship propagation (PRO)](https://wpcacheautopilot.com/docs/supported-integrations/#advanced-custom-fields-acf)** — follows configured ACF relationship and post object fields across multi-level content chains such as Country → Venue → Event → Pages.
@@ -295,6 +296,15 @@ No. Automatic Elementor support is available in Cache Autopilot PRO. It detects 
 == Changelog ==
 
 Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.
+
+= 1.3.0 =
+*Release Date 8th September 2026*
+
+* Enhancement: Admin notices optimized.
+* [PRO] Enhancement: Non-Administrator users with plugin access now see the *Cache Invalidator* and *Cache Warmup* menu items under `Settings` instead of as top-level admin menu items.
+* [PRO] New: Added Elementor 4.3 support for Atomic Default Styles and Global Classes.
+* [PRO] Enhancement: Added targeted refresh support for alternate Loop Grid templates and improved Theme Builder Display Condition changes.
+* [PRO] Fix: Prevented first-time Theme Builder assignments and unrelated Elementor saves from triggering unnecessary full-site refreshes.
 
 = 1.2.1 =
 *Release Date 3rd September 2026*

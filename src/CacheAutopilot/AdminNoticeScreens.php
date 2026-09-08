@@ -89,9 +89,7 @@ if (!function_exists('ekesto_ca_admin_notice_settings_page_candidates')) {
 
         return [
             (string) get_plugin_page_hookname($invalidatorSlug, 'options-general.php'),
-            (string) get_plugin_page_hookname($invalidatorSlug, ''),
             (string) get_plugin_page_hookname($warmupSlug, 'options-general.php'),
-            (string) get_plugin_page_hookname($warmupSlug, ''),
         ];
     }
 }
@@ -130,9 +128,7 @@ if (!function_exists('ekesto_ca_admin_notice_settings_screen_fallbacks')) {
 
         return [
             $invalidatorSettingsHook,
-            'toplevel_page_' . $invalidatorSlug,
             'settings_page_' . $warmupSlug,
-            'toplevel_page_' . $warmupSlug,
         ];
     }
 }

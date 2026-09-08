@@ -84,6 +84,12 @@ final class InvalidationEngine
      */
     private const ELEMENTOR_CONDITIONS_BASELINE_META_KEY = '_ekesto_eci_last_conditions';
 
+    /** Deferred hook used to let first-publish Elementor conditions settle. */
+    public const ELEMENTOR_PRESENTATION_SETTLEMENT_HOOK = 'ekesto_eci_elementor_presentation_settlement';
+
+    /** Delay before resolving first-publish Elementor presentation conditions. */
+    private const ELEMENTOR_PRESENTATION_SETTLEMENT_DELAY = 5;
+
     /**
      * Check if a post was already invalidated in this request.
      *
@@ -192,6 +198,8 @@ final class InvalidationEngine
         if ($oldStatus === 'publish' || $newStatus !== 'publish') {
             return;
         }
+
+        self::scheduleElementorPresentationSettlement($postObj);
 
         if (self::shouldSuppressElementorPresentationTrigger($postObj, 'transition_post_status', false)) {
             return;
@@ -429,8 +437,12 @@ final class InvalidationEngine
             return;
         }
 
+        $current = self::normalizeElementorConditions(get_post_meta($postId, '_elementor_conditions', true));
+        self::cancelElementorPresentationSettlement($postId);
+        $dedupeState = self::buildElementorConditionsDedupeState($postId, $metaKey, $current);
+
         static $processed = [];
-        $requestKey = 'meta:' . $postId . ':' . $metaKey;
+        $requestKey = $dedupeState['request_key'];
         $probePost = get_post($postId);
 
         if (isset($processed[$requestKey])) {
@@ -468,10 +480,8 @@ final class InvalidationEngine
         ]);
 
         $previous = self::getStoredConditions($postId);
-        $current = self::normalizeElementorConditions(get_post_meta($postId, '_elementor_conditions', true));
-
-        $hash = md5(wp_json_encode($current));
-        $hashKey = 'ekesto_eci_meta_hash_' . $postId . '_' . $metaKey;
+        $hash = $dedupeState['hash'];
+        $hashKey = $dedupeState['hash_key'];
 
         if (get_transient($hashKey) === $hash) {
             LifecycleProbe::log('elementor_conditions_meta_dedupe', $probePost instanceof \WP_Post ? $probePost : null, [
@@ -509,7 +519,7 @@ final class InvalidationEngine
             'generic_lifecycle_must_stop' => false,
         ]);
 
-        $dedupeTransientKey = 'ekesto_eci_meta_dedupe_' . $postId;
+        $dedupeTransientKey = $dedupeState['transient_key'];
         if (get_transient($dedupeTransientKey)) {
             LifecycleProbe::log('elementor_conditions_meta_dedupe', $probePost instanceof \WP_Post ? $probePost : null, [
                 'hook_name' => current_filter(),
@@ -569,6 +579,85 @@ final class InvalidationEngine
         self::routeStructuralTrigger($post, 'elementor_conditions_meta', $context);
 
         self::storeConditions($postId, $current);
+    }
+
+    /**
+     * Resolve a first-published Elementor presentation template after its conditions settle.
+     *
+     * @param mixed $postId Elementor library post ID.
+     * @return void
+     */
+    public static function handleElementorPresentationSettlement($postId): void
+    {
+        $postId = absint($postId);
+        if ($postId <= 0) {
+            return;
+        }
+
+        if (!InvalidatorRuntime::settingsRepository()->isInvalidationEnabled()) {
+            return;
+        }
+
+        $post = get_post($postId);
+        if (!$post instanceof \WP_Post || $post->post_status !== 'publish') {
+            return;
+        }
+
+        $templateType = self::resolveElementorPresentationTemplateType($post);
+        if ($templateType === '') {
+            return;
+        }
+
+        $current = self::normalizeElementorConditions(get_post_meta($postId, '_elementor_conditions', true));
+        $previous = self::getStoredConditions($postId);
+
+        if ($current === $previous) {
+            Debug::log('elementor_presentation_settlement_skipped', [
+                'post_id' => $postId,
+                'template_type' => $templateType,
+                'reason' => 'conditions_already_processed',
+            ]);
+            return;
+        }
+
+        Debug::log('elementor_presentation_settlement_processing', [
+            'post_id' => $postId,
+            'template_type' => $templateType,
+            'condition_count' => count($current),
+        ]);
+
+        self::routeStructuralTrigger($post, 'elementor_conditions_settled', [
+            'previous_conditions' => $previous,
+        ]);
+
+        self::storeConditions($postId, $current);
+    }
+
+    /**
+     * Build state-aware dedupe identities for an Elementor condition mutation.
+     *
+     * The latest-state hash slot remains shared per post and meta key, while
+     * request-local and short-lived duplicate guards include the current state.
+     * This preserves same-state suppression without collapsing A-to-B writes.
+     *
+     * @param int               $postId Elementor template post ID.
+     * @param string            $metaKey Elementor conditions meta key.
+     * @param array<int,string> $conditions Normalized current conditions.
+     * @return array{hash:string,request_key:string,hash_key:string,transient_key:string}
+     */
+    private static function buildElementorConditionsDedupeState(
+        int $postId,
+        string $metaKey,
+        array $conditions
+    ): array {
+        $hash = md5((string) wp_json_encode($conditions));
+
+        return [
+            'hash' => $hash,
+            'request_key' => 'meta:' . $postId . ':' . $metaKey . ':' . $hash,
+            'hash_key' => 'ekesto_eci_meta_hash_' . $postId . '_' . $metaKey,
+            'transient_key' => 'ekesto_eci_meta_dedupe_' . $postId . '_' . $hash,
+        ];
     }
 
     /**
@@ -756,8 +845,17 @@ final class InvalidationEngine
         $source = sanitize_key($source);
         $reason = '';
         $metaSeen = (bool) get_transient('ekesto_eci_meta_seen_' . $postId);
+        $settlementPending = wp_next_scheduled(
+            self::ELEMENTOR_PRESENTATION_SETTLEMENT_HOOK,
+            [$postId]
+        ) !== false;
 
-        if (in_array($source, self::ELEMENTOR_PRESENTATION_EARLY_SOURCES, true)) {
+        if (
+            $settlementPending
+            && !in_array($source, ['elementor_conditions_meta', 'elementor_conditions_settled'], true)
+        ) {
+            $reason = 'first_publish_settlement_pending';
+        } elseif (in_array($source, self::ELEMENTOR_PRESENTATION_EARLY_SOURCES, true)) {
             $reason = 'early_source';
         } elseif (
             $includeMetaSeen
@@ -774,6 +872,7 @@ final class InvalidationEngine
                 'elementor_presentation_suppression_triggered' => false,
                 'template_type' => $templateType,
                 'include_meta_seen' => $includeMetaSeen,
+                'settlement_pending' => $settlementPending,
                 'eci_meta_seen_influenced_behavior' => false,
                 'dedupe_decisions' => [
                     'ekesto_eci_meta_seen_' . $postId => $metaSeen ? 'present_not_used' : 'absent',
@@ -791,6 +890,7 @@ final class InvalidationEngine
             'elementor_presentation_suppression_triggered' => true,
             'template_type' => $templateType,
             'include_meta_seen' => $includeMetaSeen,
+            'settlement_pending' => $settlementPending,
             'reason' => $reason,
             'eci_meta_seen_influenced_behavior' => $reason === 'meta_seen',
             'dedupe_decisions' => [
@@ -802,6 +902,59 @@ final class InvalidationEngine
         ]);
 
         return true;
+    }
+
+    /**
+     * Schedule delayed resolution for a newly published Elementor presentation template.
+     *
+     * @param \WP_Post $post Newly published post.
+     * @return void
+     */
+    private static function scheduleElementorPresentationSettlement(\WP_Post $post): void
+    {
+        $postId = (int) $post->ID;
+        $templateType = self::resolveElementorPresentationTemplateType($post);
+        if ($postId <= 0 || $templateType === '') {
+            return;
+        }
+
+        $args = [$postId];
+        if (wp_next_scheduled(self::ELEMENTOR_PRESENTATION_SETTLEMENT_HOOK, $args) !== false) {
+            return;
+        }
+
+        $scheduled = wp_schedule_single_event(
+            time() + self::ELEMENTOR_PRESENTATION_SETTLEMENT_DELAY,
+            self::ELEMENTOR_PRESENTATION_SETTLEMENT_HOOK,
+            $args,
+            true
+        );
+
+        if ($scheduled === false || is_wp_error($scheduled)) {
+            Debug::log('elementor_presentation_settlement_schedule_failed', [
+                'post_id' => $postId,
+                'template_type' => $templateType,
+                'error' => is_wp_error($scheduled) ? $scheduled->get_error_message() : 'false_return',
+            ]);
+            return;
+        }
+
+        Debug::log('elementor_presentation_settlement_scheduled', [
+            'post_id' => $postId,
+            'template_type' => $templateType,
+            'delay_seconds' => self::ELEMENTOR_PRESENTATION_SETTLEMENT_DELAY,
+        ]);
+    }
+
+    /**
+     * Cancel pending settlement after authoritative Elementor conditions persist.
+     *
+     * @param int $postId Elementor library post ID.
+     * @return void
+     */
+    private static function cancelElementorPresentationSettlement(int $postId): void
+    {
+        wp_clear_scheduled_hook(self::ELEMENTOR_PRESENTATION_SETTLEMENT_HOOK, [$postId]);
     }
 
     /**
