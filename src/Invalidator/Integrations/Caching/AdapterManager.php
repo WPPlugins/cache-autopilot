@@ -8,7 +8,9 @@ use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\CacheEnablerAdapter;
 use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\FlyingPressAdapter;
 use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\LiteSpeedCacheAdapter;
 use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\SiteGroundSpeedOptimizerAdapter;
+use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\SpeedyCacheAdapter;
 use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\WpFastestCacheAdapter;
+use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\WpOptimizeAdapter;
 use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\WpRocketAdapter;
 use Ekesto\CacheInvalidator\InvalidatorRuntime;
 use Ekesto\CacheInvalidator\Support\Debug;
@@ -44,10 +46,10 @@ final class AdapterManager
             new FlyingPressAdapter(),
             new CacheEnablerAdapter(),
             new BreezeAdapter(),
-            // waiting for new release with URL purge support
-            // new WpFastestCacheAdapter(),
-            // Registered for live compatibility testing; its URL API also purges child paths.
-            // new SiteGroundSpeedOptimizerAdapter(),
+            new SpeedyCacheAdapter(),
+            new WpFastestCacheAdapter(),
+            new SiteGroundSpeedOptimizerAdapter(),
+            new WpOptimizeAdapter(),
             // Future adapters go here.
         ];
 

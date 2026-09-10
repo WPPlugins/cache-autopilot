@@ -45,6 +45,13 @@ final class InvalidationEngine
     /** @var array<int|string,true> Post IDs and event keys already invalidated in this request. */
     private static array $processedInRequest = [];
 
+    /**
+     * Request-local condition snapshots for published Elementor presentation templates being deleted.
+     *
+     * @var array<int,array{post:\WP_Post,template_type:string,conditions:array<int,string>}>
+     */
+    private static array $elementorPresentationDeletionSnapshots = [];
+
     /** Prefix for atomic, cross-request content lifecycle correlation leases. */
     private const OPTION_CONTENT_LIFECYCLE_CORRELATION_PREFIX = 'ekesto_ca_content_correlation_';
 
@@ -132,6 +139,7 @@ final class InvalidationEngine
     {
         add_action('transition_post_status', [self::class, 'handleTransitionPostStatus'], 10, 3);
         add_action('save_post', [self::class, 'handleSavePost'], 20, 3);
+        add_action('before_delete_post', [self::class, 'handleBeforeDeletePost'], 10, 2);
         add_action('deleted_post', [self::class, 'handleDeletedPost'], 20, 2);
         add_action('untrashed_post', [self::class, 'handleUntrashedPost'], 20, 1);
     }
@@ -162,6 +170,10 @@ final class InvalidationEngine
         $newPost->post_status = $newStatus;
 
         if ($oldStatus === 'publish' && $newStatus === 'trash') {
+            if (self::handleElementorPresentationTrashTransition($postObj)) {
+                return;
+            }
+
             if (self::shouldSuppressElementorPresentationTrigger($postObj, 'transition_post_status', false)) {
                 return;
             }
@@ -289,7 +301,62 @@ final class InvalidationEngine
     }
 
     /**
-     * Handles deletions.
+     * Capture published Elementor presentation conditions before deletion removes their metadata.
+     *
+     * The snapshot is request-local. Invalidation intentionally waits for `deleted_post` so a
+     * synchronous warmup cannot fetch and re-cache the template that is still being deleted.
+     *
+     * @param int           $postId Post ID.
+     * @param \WP_Post|null $post   Post object provided by WordPress when available.
+     * @return void
+     */
+    public static function handleBeforeDeletePost(int $postId, ?\WP_Post $post = null): void
+    {
+        $postId = absint($postId);
+        unset(self::$elementorPresentationDeletionSnapshots[$postId]);
+
+        if ($postId <= 0 || !InvalidatorRuntime::settingsRepository()->isInvalidationEnabled()) {
+            return;
+        }
+
+        $postObj = $post instanceof \WP_Post ? $post : get_post($postId);
+        if (!$postObj instanceof \WP_Post || (string) $postObj->post_status !== 'publish') {
+            return;
+        }
+
+        $templateType = self::resolveElementorPresentationTemplateType($postObj);
+        if ($templateType === '') {
+            return;
+        }
+
+        if (!ElementorIntegrationRegistry::current()->isAvailable()) {
+            return;
+        }
+
+        self::cancelElementorPresentationSettlement($postId);
+
+        $conditions = self::normalizeElementorConditions(
+            get_post_meta($postId, '_elementor_conditions', true)
+        );
+        if (empty($conditions)) {
+            return;
+        }
+
+        self::$elementorPresentationDeletionSnapshots[$postId] = [
+            'post' => clone $postObj,
+            'template_type' => $templateType,
+            'conditions' => $conditions,
+        ];
+
+        Debug::log('elementor_presentation_delete_snapshot_captured', [
+            'post_id' => $postId,
+            'template_type' => $templateType,
+            'condition_count' => count($conditions),
+        ]);
+    }
+
+    /**
+     * Handle deletions, including former targets of published Elementor presentation templates.
      *
      * @param int           $postId Post ID.
      * @param \WP_Post|null $post   Post object provided by WordPress when available.
@@ -297,7 +364,46 @@ final class InvalidationEngine
      */
     public static function handleDeletedPost(int $postId, ?\WP_Post $post = null): void
     {
+        $postId = absint($postId);
+        $snapshot = self::$elementorPresentationDeletionSnapshots[$postId] ?? null;
+        unset(self::$elementorPresentationDeletionSnapshots[$postId]);
+
         if (!InvalidatorRuntime::settingsRepository()->isInvalidationEnabled()) {
+            return;
+        }
+
+        if (is_array($snapshot) && $snapshot['post'] instanceof \WP_Post) {
+            $postObj = $snapshot['post'];
+
+            if (!ElementorIntegrationRegistry::current()->isAvailable()) {
+                Debug::log('elementor_presentation_delete_invalidation_skipped', [
+                    'post_id' => $postId,
+                    'reason' => 'provider_unavailable',
+                ]);
+                return;
+            }
+
+            Debug::log('elementor_presentation_delete_invalidation', [
+                'post_id' => $postId,
+                'template_type' => $snapshot['template_type'],
+                'condition_count' => count($snapshot['conditions']),
+            ]);
+
+            if (self::attemptElementorConditionResolution($postObj, [
+                'previous_conditions' => $snapshot['conditions'],
+            ])) {
+                return;
+            }
+
+            self::executeGlobalInvalidationForPostTrigger(
+                $postObj,
+                'elementor_template_change_fallback',
+                'post',
+                [
+                    'fallback' => true,
+                    'fallback_reason' => 'elementor_deleted_conditions_unresolved',
+                ]
+            );
             return;
         }
 
@@ -312,6 +418,61 @@ final class InvalidationEngine
             'structural_claimed' => false,
             'generic_lifecycle_must_stop' => false,
         ]);
+    }
+
+    /**
+     * Invalidate former targets when a published Elementor presentation template moves to Trash.
+     *
+     * Conditions remain readable during `transition_post_status`, so this path resolves them
+     * before the later trash-status save can discard the presentation update.
+     *
+     * @param \WP_Post $post Trashed Elementor template.
+     * @return bool True when this was an Elementor presentation transition and generic routing must stop.
+     */
+    private static function handleElementorPresentationTrashTransition(\WP_Post $post): bool
+    {
+        $postId = (int) $post->ID;
+        $templateType = self::resolveElementorPresentationTemplateType($post);
+        if ($templateType === '') {
+            return false;
+        }
+
+        if (!ElementorIntegrationRegistry::current()->isAvailable()) {
+            return true;
+        }
+
+        self::cancelElementorPresentationSettlement($postId);
+
+        $conditions = self::normalizeElementorConditions(
+            get_post_meta($postId, '_elementor_conditions', true)
+        );
+        if (empty($conditions)) {
+            return true;
+        }
+
+        Debug::log('elementor_presentation_trash_invalidation', [
+            'post_id' => $postId,
+            'template_type' => $templateType,
+            'condition_count' => count($conditions),
+        ]);
+
+        if (self::attemptElementorConditionResolution($post, [
+            'previous_conditions' => $conditions,
+        ])) {
+            return true;
+        }
+
+        self::executeGlobalInvalidationForPostTrigger(
+            $post,
+            'elementor_template_change_fallback',
+            'post',
+            [
+                'fallback' => true,
+                'fallback_reason' => 'elementor_trashed_conditions_unresolved',
+            ]
+        );
+
+        return true;
     }
 
     /**

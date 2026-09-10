@@ -4,17 +4,21 @@ Tags: cache, cache purge, preload, cache clearing, performance
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.3.0
+Stable tag: 1.4.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Keeps WordPress cache fresh after changes by purging affected pages and preloading them safely in the background.
+Automatically refreshes affected cached pages after WordPress changes — without manual cache clearing.
 
 == Description ==
 
-**Stop clearing the entire cache just because one thing changed.**
+**Stop manually clearing cache after WordPress changes.**
 
-Update content, and Cache Autopilot determines which frontend pages should refresh — then purges and preloads them in the background while keeping unaffected pages cached where possible.
+Cache Autopilot works alongside a supported cache plugin. Your cache plugin knows how to purge cached pages. *Cache Autopilot adds the missing context: which frontend pages were actually affected by the change.*
+
+When content or shared site elements change, Cache Autopilot determines which pages need to refresh, asks your supported cache plugin to purge those URLs, and preloads them safely in the background. Unaffected pages stay cached where possible.
+
+**Configure Cache Autopilot once. Your client publishes normally. The right pages refresh.**
 
 Watch the full 2-minute overview, or jump straight to the [integration demos](https://youtu.be/ExgS3oXsPbc?si=kuSqMk8xEDrkaygZ&t=51).
 
@@ -27,7 +31,7 @@ That means:
 * **Fewer stale-page surprises** — shared content refreshes where it actually appears.
 * **Fewer manual cache clears** — no chasing individual URLs or flushing the entire cache just to be safe.
 * **Less cold-cache traffic** — unaffected pages can stay cached while purged pages are preloaded automatically.
-* **Less client guesswork** — set the rules once; future publishing is handled without extra steps.
+* **No cache clearing to think about** — configure Cache Autopilot once; normal publishing triggers the right refreshes automatically.
 
 = Where this matters =
 
@@ -65,11 +69,14 @@ The documentation includes ready-to-use filter examples for mapping custom chang
 Cache Autopilot currently works with:
 
 * [LiteSpeed Cache](https://wordpress.org/plugins/litespeed-cache/) (Free)
-* [Cache Enabler](https://wordpress.org/plugins/cache-enabler/) (Free)
-* [Breeze](https://wordpress.org/plugins/breeze/) (Free)
-* [WP Fastest Cache](https://wordpress.org/plugins/wp-fastest-cache/) – support ready, awaiting their next release
-* [FlyingPress](https://flyingpress.com/)
 * [WP Rocket](https://wp-rocket.me/)
+* [WP Fastest Cache](https://wordpress.org/plugins/wp-fastest-cache/) (Free) – support ready, awaiting their next release
+* [WP Optimize](https://wordpress.org/plugins/wp-optimize/) (Free) – [setup notes](https://wpcacheautopilot.com/docs/supported-integrations/#wp-optimize)
+* [Speed Optimizer](https://wordpress.org/plugins/sg-cachepress/) (Free) – [setup notes](https://wpcacheautopilot.com/docs/supported-integrations/#speed-optimizer)
+* [FlyingPress](https://flyingpress.com/)
+* [SpeedyCache](https://wordpress.org/plugins/speedycache/) (Free)
+* [Breeze](https://wordpress.org/plugins/breeze/) (Free)
+* [Cache Enabler](https://wordpress.org/plugins/cache-enabler/) (Free)
 
 Support depends on reliable URL-level purging. Some widely used cache plugins are not listed because they do not expose a suitable URL-level purge API.
 
@@ -228,7 +235,7 @@ No — and you still need one. Your cache plugin stores and serves cached pages.
 
 = Which WordPress cache plugins are supported? =
 
-LiteSpeed Cache, Cache Enabler, Breeze, FlyingPress, and WP Rocket. A supported cache plugin is required.
+LiteSpeed Cache, WP Rocket, WP Fastest Cache, WP Optimize, Speed Optimizer, FlyingPress, SpeedyCache, Breeze, and Cache Enabler. A supported cache plugin is required.
 
 [View supported cache adapters](https://wpcacheautopilot.com/docs/supported-integrations/#cache-adapters).
 
@@ -296,6 +303,13 @@ No. Automatic Elementor support is available in Cache Autopilot PRO. It detects 
 == Changelog ==
 
 Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.
+
+= 1.4.0 =
+*Release Date 10th September 2026*
+
+* New: Added cache adapters for SpeedyCache, WP Optimize, and SiteGround Speed Optimizer.
+* New: Added WP Fastest Cache adapter support, ready to activate with their upcoming URL-purge release.
+* [PRO] Fix: Ensured pages refresh when an assigned Elementor Theme Builder template is moved to Trash or permanently deleted.
 
 = 1.3.0 =
 *Release Date 8th September 2026*
