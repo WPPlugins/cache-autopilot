@@ -22,11 +22,16 @@ final class ArchiveResolver
      *
      * @param \WP_Post $post Changed post.
      * @param bool     $includeTaxonomyArchives Whether taxonomy archives should be included.
+     * @param bool     $includePostTypeArchive Whether the post type archive should be included.
      * @return string[] Absolute URLs.
      */
-    public static function resolveForPost(\WP_Post $post, bool $includeTaxonomyArchives = true): array
+    public static function resolveForPost(
+        \WP_Post $post,
+        bool $includeTaxonomyArchives = true,
+        bool $includePostTypeArchive = true
+    ): array
     {
-        return self::resolveForPostOutcome($post, $includeTaxonomyArchives)['urls'];
+        return self::resolveForPostOutcome($post, $includeTaxonomyArchives, $includePostTypeArchive)['urls'];
     }
 
     /**
@@ -34,20 +39,31 @@ final class ArchiveResolver
      *
      * @param \WP_Post $post Changed post.
      * @param bool     $includeTaxonomyArchives Whether taxonomy archives should be included.
-     * @return array{urls:string[],has_selectors:bool,intent:string,targeted_empty:bool}
+     * @param bool     $includePostTypeArchive Whether the post type archive should be included.
+     * @return array{urls:string[],pagination_urls:string[],pagination_targets:array<int,array<string,mixed>>,has_selectors:bool,intent:string,targeted_empty:bool}
      */
-    public static function resolveForPostOutcome(\WP_Post $post, bool $includeTaxonomyArchives = true): array
+    public static function resolveForPostOutcome(
+        \WP_Post $post,
+        bool $includeTaxonomyArchives = true,
+        bool $includePostTypeArchive = true
+    ): array
     {
         $context = [
             'source' => 'post',
             'post_id' => (int) $post->ID,
             'post_type' => (string) $post->post_type,
             'include_taxonomy_archives' => $includeTaxonomyArchives,
+            'include_post_type_archive' => $includePostTypeArchive,
         ];
 
-        $urls = self::resolvePostTypeArchiveUrls([(string) $post->post_type]);
+        $postTypeArchiveUrls = $includePostTypeArchive
+            ? self::resolvePostTypeArchiveUrls([(string) $post->post_type])
+            : [];
+        $taxonomyArchiveEntries = [];
+        $urls = $postTypeArchiveUrls;
         if ($includeTaxonomyArchives) {
-            $urls = array_merge($urls, self::resolveAssignedTaxonomyArchiveUrls((int) $post->ID, (string) $post->post_type));
+            $taxonomyArchiveEntries = self::resolveAssignedTaxonomyArchiveEntries((int) $post->ID, (string) $post->post_type);
+            $urls = array_merge($urls, array_column($taxonomyArchiveEntries, 'url'));
         }
         $urls = array_values(array_unique(array_filter($urls)));
 
@@ -67,6 +83,66 @@ final class ArchiveResolver
 
         $urls = self::applyArchiveUrlsFilter($urls, $context);
         $urls = self::applyPostArchiveUrlCap($urls, $context);
+        $paginationUrls = [];
+        $paginationTargets = [];
+        if (!$hasSelectors) {
+            $urlSet = array_fill_keys($urls, true);
+            $config = InvalidatorRuntime::settingsRepository()->getPostTypeConfig((string) $post->post_type);
+            $postTypeDepth = is_array($config) ? ($config['post_type_archive_pagination_depth'] ?? null) : null;
+            foreach ($postTypeArchiveUrls as $archiveUrl) {
+                if (isset($urlSet[$archiveUrl])) {
+                    if (is_int($postTypeDepth)) {
+                        $paginationTargets[] = [
+                            'kind' => 'post_type',
+                            'archive_url' => $archiveUrl,
+                            'depth' => $postTypeDepth,
+                            'post_type' => sanitize_key((string) $post->post_type),
+                        ];
+                    }
+                    $paginationUrls = array_merge(
+                        $paginationUrls,
+                        ArchivePaginationUrlGenerator::generate($archiveUrl, is_int($postTypeDepth) ? $postTypeDepth : null)
+                    );
+                }
+            }
+            foreach ($taxonomyArchiveEntries as $entry) {
+                if (isset($urlSet[$entry['url']])) {
+                    $taxonomyDepth = ArchivePaginationResolver::getTaxonomyDepth($entry['taxonomy']);
+                    if ($taxonomyDepth !== null) {
+                        $paginationTargets[] = [
+                            'kind' => 'taxonomy',
+                            'archive_url' => $entry['url'],
+                            'depth' => $taxonomyDepth,
+                            'taxonomy' => $entry['taxonomy'],
+                            'term_id' => (int) $entry['term_id'],
+                        ];
+                    }
+                    $paginationUrls = array_merge(
+                        $paginationUrls,
+                        ArchivePaginationUrlGenerator::generate(
+                            $entry['url'],
+                            $taxonomyDepth
+                        )
+                    );
+                }
+            }
+        }
+        $paginationUrls = array_values(array_diff(array_unique($paginationUrls), $urls));
+        $urls = self::appendPaginationWithinPostCap($urls, $paginationUrls, $context);
+        $paginationUrls = array_values(array_intersect($paginationUrls, $urls));
+        foreach ($paginationTargets as $index => $paginationTarget) {
+            $targetUrls = ArchivePaginationUrlGenerator::generate(
+                (string) ($paginationTarget['archive_url'] ?? ''),
+                is_int($paginationTarget['depth'] ?? null) ? $paginationTarget['depth'] : null
+            );
+            $retainedDepth = count(array_intersect($targetUrls, $paginationUrls));
+            if ($retainedDepth < 1) {
+                unset($paginationTargets[$index]);
+                continue;
+            }
+            $paginationTargets[$index]['depth'] = $retainedDepth;
+        }
+        $paginationTargets = array_values($paginationTargets);
         $targetedEmpty = $hasSelectors
             && $intent === SelectorResolver::INTENT_TARGETED
             && empty($urls);
@@ -83,6 +159,8 @@ final class ArchiveResolver
 
         return [
             'urls' => $urls,
+            'pagination_urls' => $paginationUrls,
+            'pagination_targets' => $paginationTargets,
             'has_selectors' => $hasSelectors,
             'intent' => $intent,
             'targeted_empty' => $targetedEmpty,
@@ -107,7 +185,7 @@ final class ArchiveResolver
      *
      * @param string $taxonomy Taxonomy slug.
      * @param int    $termId Term ID.
-     * @return array{urls:string[],has_selectors:bool,intent:string,targeted_empty:bool,term_url:string}
+     * @return array{urls:string[],pagination_urls:string[],pagination_targets:array<int,array<string,mixed>>,has_selectors:bool,intent:string,targeted_empty:bool,term_url:string}
      */
     public static function resolveForTermOutcome(string $taxonomy, int $termId): array
     {
@@ -116,6 +194,8 @@ final class ArchiveResolver
         if ($taxonomy === '' || $termId <= 0) {
             return [
                 'urls' => [],
+                'pagination_urls' => [],
+                'pagination_targets' => [],
                 'term_url' => '',
                 'has_selectors' => false,
                 'intent' => SelectorResolver::INTENT_TARGETED,
@@ -125,6 +205,8 @@ final class ArchiveResolver
         if ($taxonomy === 'post_tag' && !self::hasEnabledTagTermArchiveHost()) {
             return [
                 'urls' => [],
+                'pagination_urls' => [],
+                'pagination_targets' => [],
                 'term_url' => '',
                 'has_selectors' => false,
                 'intent' => SelectorResolver::INTENT_TARGETED,
@@ -136,6 +218,8 @@ final class ArchiveResolver
         if (!$taxObj || empty($taxObj->publicly_queryable)) {
             return [
                 'urls' => [],
+                'pagination_urls' => [],
+                'pagination_targets' => [],
                 'term_url' => '',
                 'has_selectors' => false,
                 'intent' => SelectorResolver::INTENT_TARGETED,
@@ -147,6 +231,8 @@ final class ArchiveResolver
         if (is_wp_error($url) || !is_string($url) || $url === '') {
             return [
                 'urls' => [],
+                'pagination_urls' => [],
+                'pagination_targets' => [],
                 'term_url' => '',
                 'has_selectors' => false,
                 'intent' => SelectorResolver::INTENT_TARGETED,
@@ -179,6 +265,21 @@ final class ArchiveResolver
         }
 
         $urls = self::applyArchiveUrlsFilter($urls, $context);
+        $paginationUrls = !$hasSelectors && in_array($url, $urls, true)
+            ? ArchivePaginationUrlGenerator::generate($url, ArchivePaginationResolver::getTaxonomyDepth($taxonomy))
+            : [];
+        $paginationDepth = ArchivePaginationResolver::getTaxonomyDepth($taxonomy);
+        $paginationTargets = !$hasSelectors && in_array($url, $urls, true) && $paginationDepth !== null
+            ? [[
+                'kind' => 'taxonomy',
+                'archive_url' => $url,
+                'depth' => $paginationDepth,
+                'taxonomy' => $taxonomy,
+                'term_id' => $termId,
+            ]]
+            : [];
+        $paginationUrls = array_values(array_diff(array_unique($paginationUrls), $urls));
+        $urls = array_merge($urls, $paginationUrls);
         $targetedEmpty = $hasSelectors
             && $intent === SelectorResolver::INTENT_TARGETED
             && empty($urls);
@@ -194,6 +295,8 @@ final class ArchiveResolver
 
         return [
             'urls' => $urls,
+            'pagination_urls' => $paginationUrls,
+            'pagination_targets' => $paginationTargets,
             'term_url' => !$hasSelectors && in_array($url, $urls, true) ? $url : '',
             'has_selectors' => $hasSelectors,
             'intent' => $intent,
@@ -235,7 +338,7 @@ final class ArchiveResolver
             if (!TaxonomyPolicy::isTaxonomyEnabledForPostType($configuredPostType, 'post_tag')) {
                 continue;
             }
-            if (empty($postTypeConfig['archives_enabled']) || empty($postTypeConfig['taxonomy_archives_enabled'])) {
+            if (empty($postTypeConfig['taxonomy_archives_enabled'])) {
                 continue;
             }
 
@@ -278,15 +381,11 @@ final class ArchiveResolver
     }
 
     /**
-     * Resolve archive URLs for assigned taxonomy terms and their ancestors.
+     * Resolve taxonomy archive URLs with their taxonomy identity.
      *
-     * Only taxonomies with publicly_queryable=true are included.
-     *
-     * @param int    $postId Post ID.
-     * @param string $postType Post type slug.
-     * @return string[] Absolute URLs.
+     * @return array<int,array{url:string,taxonomy:string,term_id:int}>
      */
-    private static function resolveAssignedTaxonomyArchiveUrls(int $postId, string $postType): array
+    private static function resolveAssignedTaxonomyArchiveEntries(int $postId, string $postType): array
     {
         $postId = absint($postId);
         $postType = sanitize_key($postType);
@@ -331,11 +430,20 @@ final class ArchiveResolver
                     continue;
                 }
 
-                $urls[] = $url;
+                $urls[] = [
+                    'url' => $url,
+                    'taxonomy' => sanitize_key((string) $taxonomy),
+                    'term_id' => $term instanceof \WP_Term ? (int) $term->term_id : (int) $term,
+                ];
             }
         }
 
-        return array_values(array_unique(array_filter($urls)));
+        $deduplicated = [];
+        foreach ($urls as $entry) {
+            $deduplicated[$entry['url']] = $entry;
+        }
+
+        return array_values($deduplicated);
     }
 
     /**
@@ -380,7 +488,7 @@ final class ArchiveResolver
             return $urls;
         }
 
-        // Ensure stable truncation results for identical inputs.
+        // Preserve the established deterministic ordering for canonical targets.
         $sorted = $urls;
         sort($sorted, SORT_STRING);
         $capped = array_slice($sorted, 0, $max);
@@ -394,6 +502,24 @@ final class ArchiveResolver
         ));
 
         return $capped;
+    }
+
+    /**
+     * Append speculative pagination only after normal targets and within the same cap.
+     *
+     * @param string[] $urls Canonical/normal URLs.
+     * @param string[] $paginationUrls Pagination URLs.
+     * @param array<string,mixed> $context Resolver context.
+     * @return string[]
+     */
+    private static function appendPaginationWithinPostCap(array $urls, array $paginationUrls, array $context): array
+    {
+        $max = max(0, (int) apply_filters('ekesto_ci_max_archive_urls_per_post', 50, $context));
+        if ($max <= count($urls)) {
+            return array_slice($urls, 0, $max);
+        }
+
+        return array_merge($urls, array_slice($paginationUrls, 0, $max - count($urls)));
     }
 
     /**

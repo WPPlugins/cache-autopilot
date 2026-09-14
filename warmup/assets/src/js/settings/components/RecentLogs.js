@@ -221,7 +221,7 @@ export default function RecentLogs({
                                         <th>{__("Status", "cache-autopilot")}</th>
                                         <th>{__("Total", "cache-autopilot")}</th>
                                         <th>{__("Warmed", "cache-autopilot")}</th>
-                                        <th>{__("Failed", "cache-autopilot")}</th>
+                                        <th>{__("Not warmed", "cache-autopilot")}</th>
                                         <th className='ecw-log-table__actions-column'>
                                             <span className='screen-reader-text'>
                                                 {__("Actions", "cache-autopilot")}
@@ -324,7 +324,7 @@ export default function RecentLogs({
                                                     <td>
                                                         {formatProgressValue(
                                                             log.status,
-                                                            log.failed_urls,
+                                                            log.not_warmed_urls,
                                                         )}
                                                     </td>
                                                     <td className='ecw-log-table__actions-cell'>

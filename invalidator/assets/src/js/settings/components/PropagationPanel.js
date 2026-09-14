@@ -40,7 +40,7 @@ function PropagationPanel({
                   <NextToggleControl
                       label={__("Include tags (post_tag)", "cache-autopilot")}
                       help={__(
-                          "Allow tags to participate in invalidation and propagation for this post type.",
+                          "Allow tags to participate in taxonomy archive targeting and taxonomy propagation for this post type.",
                           "cache-autopilot",
                       )}
                       checked={!!tagsEnabled}

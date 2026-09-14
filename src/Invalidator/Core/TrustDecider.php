@@ -11,7 +11,7 @@ use Ekesto\CacheInvalidator\Integrations\Multilingual\LanguageResolverInterface;
  * Central trust classifier for emission URL subsets.
  *
  * Trust Model (ECI 4.x):
- * - Selected, structural, and edited-term archive origins are trusted.
+ * - Selected, structural, edited-term archive, native date archive, and generated archive pagination origins are trusted.
  * - Other archive and filter origins remain untrusted.
  * - Trust must be explicitly set at emission time via trusted_urls.
  * - Absence of trusted_urls triggers fallback behavior (legacy compatibility).
@@ -25,6 +25,8 @@ final class TrustDecider
     public const ORIGIN_POST_TYPE_ARCHIVES = 'post_type_archives';
     public const ORIGIN_RELATIONSHIP_PROPAGATION = 'relationship_propagation';
     public const ORIGIN_STRUCTURAL_TARGETS = 'structural_targets';
+    public const ORIGIN_DATE_ARCHIVES = 'date_archives';
+    public const ORIGIN_ARCHIVE_PAGINATION = 'archive_pagination';
 
     /**
      * Determine whether URLs from one origin are trusted.
@@ -37,7 +39,9 @@ final class TrustDecider
         $origin = sanitize_key($origin);
         return $origin === self::ORIGIN_SELECTED
             || $origin === self::ORIGIN_STRUCTURAL_TARGETS
-            || $origin === self::ORIGIN_EDITED_TERM_ARCHIVE;
+            || $origin === self::ORIGIN_EDITED_TERM_ARCHIVE
+            || $origin === self::ORIGIN_DATE_ARCHIVES
+            || $origin === self::ORIGIN_ARCHIVE_PAGINATION;
     }
 
     /**

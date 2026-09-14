@@ -23,3 +23,5 @@ export const REST_NAMESPACE = readString(config.restNamespace);
 export const REST_ROOT = readString(config.restRoot);
 export const REST_NONCE = readString(config.restNonce);
 export const ROOT_ELEMENT_ID = readString(config.rootId);
+export const DATE_ARCHIVES_SUPPORTED = config.dateArchivesSupported === true;
+export const PERMALINKS_URL = readString(config.permalinksUrl);

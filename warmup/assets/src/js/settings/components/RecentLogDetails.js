@@ -66,6 +66,10 @@ const formatResultLabel = (result) => {
         return __("Skipped", "cache-autopilot");
     }
 
+    if (normalized === "pagination_not_found") {
+        return __("Not found", "cache-autopilot");
+    }
+
     if (normalized === "unknown" || normalized === "") {
         return __("Unknown", "cache-autopilot");
     }
@@ -73,7 +77,11 @@ const formatResultLabel = (result) => {
     return normalized.replace(/_/g, " ");
 };
 
-const formatEventErrorHint = (errorCode) => {
+export const formatEventErrorHint = (errorCode, result) => {
+    if (result === "pagination_not_found") {
+        return "";
+    }
+
     const normalized = typeof errorCode === "string" ? errorCode.trim() : "";
 
     if (normalized === "stale_sitemap_membership") {
@@ -376,9 +384,9 @@ export default function RecentLogDetails({ log, detailsId }) {
                                         </td>
                                         <td className='ecw-log-table__url-cell'>
                                             {eventRow.url}
-                                            {formatEventErrorHint(eventRow.error) ? (
+                                            {formatEventErrorHint(eventRow.error, eventRow.result) ? (
                                                 <div className='description'>
-                                                    {formatEventErrorHint(eventRow.error)}
+                                                    {formatEventErrorHint(eventRow.error, eventRow.result)}
                                                 </div>
                                             ) : null}
                                             {failedRowDiagnostics.map(

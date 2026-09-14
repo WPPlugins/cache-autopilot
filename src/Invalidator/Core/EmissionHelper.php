@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Ekesto\CacheInvalidator\Core;
 
+use Ekesto\CacheInvalidator\Resolvers\ArchivePaginationUrlGenerator;
 use Ekesto\CacheInvalidator\Support\Debug;
 
 /**
@@ -103,6 +104,19 @@ final class EmissionHelper
         $mode = self::resolveEmissionMode($context);
 
         $finalUrls = $mode === self::GLOBAL_INVALIDATION ? [] : self::normalizeUrls($urls);
+        if ($mode !== self::GLOBAL_INVALIDATION && isset($context['pagination_urls']) && is_array($context['pagination_urls'])) {
+            $paginationUrls = self::normalizeUrls($context['pagination_urls']);
+            $paginationSet = array_fill_keys($paginationUrls, true);
+            $finalUrls = array_values(array_merge(
+                array_filter($finalUrls, static fn(string $url): bool => !isset($paginationSet[$url])),
+                array_values(array_intersect($paginationUrls, $finalUrls))
+            ));
+            $providedPaginationContext = is_array($context['pagination_context'] ?? null)
+                ? $context['pagination_context']
+                : [];
+            $context['pagination_context'] = $providedPaginationContext
+                + ArchivePaginationUrlGenerator::getGeneratedContext($paginationUrls);
+        }
         if ($mode !== self::GLOBAL_INVALIDATION && $finalUrls === []) {
             Debug::log('eci_emission_skipped_empty_targeted', [
                 'trigger_event' => (string) ($context['trigger_event'] ?? ''),
@@ -205,6 +219,20 @@ final class EmissionHelper
         }
 
         $context['trusted_urls'] = self::normalizeUrls($trustedSubset);
+
+        if (isset($context['pagination_urls']) && is_array($context['pagination_urls'])) {
+            $paginationUrls = self::normalizeUrls($context['pagination_urls']);
+            $normalUrls = array_diff($urls, $paginationUrls);
+            $context['pagination_urls'] = array_values(array_diff(
+                array_values(array_intersect($paginationUrls, $urls)),
+                $normalUrls
+            ));
+            $paginationLookup = array_fill_keys($context['pagination_urls'], true);
+            $context['pagination_context'] = array_intersect_key(
+                is_array($context['pagination_context'] ?? null) ? $context['pagination_context'] : [],
+                $paginationLookup
+            );
+        }
 
         return $context;
     }

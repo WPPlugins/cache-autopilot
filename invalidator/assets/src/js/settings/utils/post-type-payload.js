@@ -8,7 +8,9 @@ export const applyNonPublicPostTypeRestrictions = (settings, postType) => {
     return {
         ...settings,
         archives_enabled: false,
+        post_type_archive_pagination_depth: null,
         taxonomy_archives_enabled: false,
+        taxonomy_archive_pagination_depth: null,
         expand_post_types: [],
         propagation: {
             ...settings.propagation,
@@ -26,7 +28,15 @@ export const buildPostTypesPayload = (postTypeSettings, postTypeCatalogBySlug) =
             postTypeCatalogBySlug[postType],
         );
 
-        out[postType] = normalizedConfig;
+        out[postType] = {
+            ...normalizedConfig,
+            date_archives_enabled:
+                postType === "post" && !!normalizedConfig.date_archives_enabled,
+            date_archive_pagination_depth:
+                postType === "post"
+                    ? normalizedConfig.date_archive_pagination_depth
+                    : null,
+        };
     });
 
     return out;

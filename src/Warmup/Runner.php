@@ -6,6 +6,8 @@ namespace Ekesto\CacheWarmup;
 use Ekesto\CacheWarmup\Debug;
 use Ekesto\CacheWarmup\ImmediateKick;
 use Ekesto\CacheWarmup\Integrations\InvalidatorAdapterGate;
+use Ekesto\CacheWarmup\Integrations\InvalidatorArchivePaginationBridge;
+use Ekesto\CacheWarmup\Integrations\InvalidatorDateArchiveBridge;
 use Ekesto\CacheWarmup\Settings\Repository;
 use Ekesto\CacheWarmup\Settings\SitemapSnapshotService;
 use Ekesto\CacheWarmup\Warmup\TargetedBrotliTransport;
@@ -417,12 +419,47 @@ final class Runner
             $maxUrls
         );
 
+        $dateArchiveTrustedUrls = array_fill_keys(
+            array_values(array_intersect($plan['date_archive_urls'], $cappedPlan['urls'])),
+            true
+        );
+        $pendingUrlSet = array_fill_keys($mergedPlan['pending_urls'], true);
+        $existingPaginationSet = isset($freshState['pagination_set']) && is_array($freshState['pagination_set'])
+            ? $freshState['pagination_set']
+            : [];
+        $pendingNormalSet = array_diff_key($pendingUrlSet, $existingPaginationSet);
+        $paginationUrls = array_values(array_filter(
+            array_values(array_intersect($plan['pagination_urls'], $cappedPlan['urls'])),
+            static fn(string $url): bool => !isset($pendingNormalSet[$url])
+        ));
+        $paginationSet = array_fill_keys($paginationUrls, true);
+        $existingPaginationContext = isset($freshState['pagination_context']) && is_array($freshState['pagination_context'])
+            ? $freshState['pagination_context']
+            : [];
+        $droppedDateArchiveCount = max(
+            0,
+            count($plan['date_archive_urls']) - count($dateArchiveTrustedUrls)
+        );
+        $existingTrustedSet = isset($freshState['trusted_set']) && is_array($freshState['trusted_set'])
+            ? $freshState['trusted_set']
+            : [];
+
         $freshState['urls'] = $cappedPlan['urls'];
         $freshState['total_urls'] = count($cappedPlan['urls']);
         $freshState['cursor'] = 0;
         $freshState['status'] = 'running';
         $freshState['pending_priority_urls'] = [];
         $freshState['prepare_source'] = $plan['prepare_source'];
+        $freshState['trusted_set'] = $existingTrustedSet + $dateArchiveTrustedUrls;
+        $freshState['trusted_set'] += $paginationSet;
+        $freshState['pagination_set'] = array_intersect_key(
+            array_diff_key($existingPaginationSet + $paginationSet, $pendingNormalSet),
+            array_fill_keys($cappedPlan['urls'], true)
+        );
+        $freshState['pagination_context'] = array_intersect_key(
+            $existingPaginationContext + $plan['pagination_context'],
+            $freshState['pagination_set']
+        );
         $freshState['last_activity'] = time();
         if (!Queue::setIfRunOwned($runId, $freshState)) {
             Debug::warn('PREPARE_ABORT', [
@@ -470,8 +507,10 @@ final class Runner
             'prepare' => [
                 'plan_version' => sanitize_text_field((string) ($intentInputs['plan_version'] ?? '')),
                 'buffer_count' => $mergedPlan['buffer_count'],
-                'dropped_sitemap_urls' => $cappedPlan['dropped_count'],
+                'dropped_sitemap_urls' => max(0, $cappedPlan['dropped_count'] - $droppedDateArchiveCount),
+                'dropped_date_archive_urls' => $droppedDateArchiveCount,
                 'resolved_sitemap_count' => $plan['resolved_sitemap_count'],
+                'date_archive_count' => count($dateArchiveTrustedUrls),
                 'prepared_at' => gmdate('c'),
             ],
         ]);
@@ -496,6 +535,10 @@ final class Runner
         $runId = isset($state['run_id']) ? (string) $state['run_id'] : '';
         $runMode = isset($state['mode']) ? (string) $state['mode'] : '';
         $trustedSet = isset($state['trusted_set']) && is_array($state['trusted_set']) ? $state['trusted_set'] : [];
+        $paginationSet = isset($state['pagination_set']) && is_array($state['pagination_set']) ? $state['pagination_set'] : [];
+        $paginationContext = isset($state['pagination_context']) && is_array($state['pagination_context'])
+            ? $state['pagination_context']
+            : [];
 
         if ($runId === '' || empty($urls)) {
             if ($runId === '') {
@@ -529,6 +572,7 @@ final class Runner
         $processed = 0;
         $newCursor = $cursor;
         $details = [];
+        $paginationBoundaries = [];
         $targetedMutationToken = '';
         $targetedCheckpointUnavailable = false;
         $brotliSupport = [
@@ -567,9 +611,22 @@ final class Runner
                     return;
                 }
 
+                $boundaryPrune = self::applyPaginationBoundaries($state, $paginationBoundaries);
+                $state = $boundaryPrune['state'];
+                Logger::removeQueuedDetailsForUrls($runId, $boundaryPrune['urls']);
+                if ($boundaryPrune['count'] > 0 && !Queue::setIfRunOwned($runId, $state)) {
+                    Queue::releaseTargetedMutationLock($targetedMutationToken);
+                    return;
+                }
                 $urls = isset($state['urls']) && is_array($state['urls']) ? array_values($state['urls']) : [];
                 $trustedSet = isset($state['trusted_set']) && is_array($state['trusted_set'])
                     ? $state['trusted_set']
+                    : [];
+                $paginationSet = isset($state['pagination_set']) && is_array($state['pagination_set'])
+                    ? $state['pagination_set']
+                    : [];
+                $paginationContext = isset($state['pagination_context']) && is_array($state['pagination_context'])
+                    ? $state['pagination_context']
                     : [];
                 $newCursor = max(0, (int) ($state['cursor'] ?? $newCursor));
                 Logger::updateTotalUrls($runId, count($urls));
@@ -646,6 +703,9 @@ final class Runner
                     ]);
                 }
                 $result = self::warmUrl($url, $timeout, $userAgent, $runMode, $brotliSupport);
+                if (isset($paginationSet[$url]) && (int) ($result['code'] ?? 0) === 404) {
+                    $result['result'] = 'pagination_not_found';
+                }
             }
 
             if (!empty($state['context']['language'])) {
@@ -657,8 +717,8 @@ final class Runner
 
             $details[] = $result;
 
-            if (($result['result'] ?? '') === 'skipped_membership_miss') {
-                // Skipped before HTTP, so this advances the queue without counting as warm or failed.
+            if (in_array(($result['result'] ?? ''), ['skipped_membership_miss', 'pagination_not_found'], true)) {
+                // Neutral outcomes advance the queue without counting as warm or failed.
             } elseif (!empty($result['ok'])) {
                 $warmed++;
             } else {
@@ -668,6 +728,32 @@ final class Runner
             $processed++;
             $newCursor = $idx + 1;
             $state['cursor'] = $newCursor;
+            if (($result['result'] ?? '') === 'pagination_not_found') {
+                $boundaryIdentity = is_array($paginationContext[$url] ?? null)
+                    ? $paginationContext[$url]
+                    : [];
+                if ($boundaryIdentity !== []) {
+                    $paginationBoundaries[(string) ($boundaryIdentity['archive_url'] ?? '')] = $url;
+                }
+                $pruned = self::prunePaginationTail($state, $url, $idx);
+                $state = $pruned['state'];
+                if ($pruned['count'] > 0) {
+                    Logger::removeQueuedDetailsForUrls($runId, $pruned['urls']);
+                    $urls = array_values($state['urls']);
+                    $trustedSet = is_array($state['trusted_set'] ?? null) ? $state['trusted_set'] : [];
+                    $paginationSet = is_array($state['pagination_set'] ?? null) ? $state['pagination_set'] : [];
+                    $paginationContext = is_array($state['pagination_context'] ?? null)
+                        ? $state['pagination_context']
+                        : [];
+                    Logger::updateTotalUrls($runId, count($urls));
+                    Debug::verbose('pagination_tail_pruned', [
+                        'run_id' => $runId,
+                        'archive_url' => (string) ($paginationContext[$url]['archive_url'] ?? ''),
+                        'boundary_page' => (int) ($paginationContext[$url]['page'] ?? 0),
+                        'pruned' => $pruned['count'],
+                    ]);
+                }
+            }
             $state['warmed'] = $initialWarmed + $warmed;
             $state['failed'] = $initialFailed + $failed;
             $state['last_activity'] = time();
@@ -766,9 +852,18 @@ final class Runner
                     return;
                 }
 
+                $boundaryPrune = self::applyPaginationBoundaries($state, $paginationBoundaries);
+                $state = $boundaryPrune['state'];
+                Logger::removeQueuedDetailsForUrls($runId, $boundaryPrune['urls']);
+                if ($boundaryPrune['count'] > 0 && !Queue::setIfRunOwned($runId, $state)) {
+                    return;
+                }
                 $urls = isset($state['urls']) && is_array($state['urls']) ? array_values($state['urls']) : [];
                 $trustedSet = isset($state['trusted_set']) && is_array($state['trusted_set'])
                     ? $state['trusted_set']
+                    : [];
+                $paginationSet = isset($state['pagination_set']) && is_array($state['pagination_set'])
+                    ? $state['pagination_set']
                     : [];
                 $newCursor = max(0, (int) ($state['cursor'] ?? $newCursor));
                 Logger::updateTotalUrls($runId, count($urls));
@@ -860,12 +955,114 @@ final class Runner
     }
 
     /**
+     * Remove queued deeper pagination pages for the same canonical archive.
+     *
+     * @param array<string,mixed> $state Active queue state.
+     * @param string $url Pagination URL that established the missing-page boundary.
+     * @param int $index Processed queue index.
+     * @return array{state:array<string,mixed>,count:int,urls:array<int,string>}
+     */
+    private static function prunePaginationTail(array $state, string $url, int $index): array
+    {
+        $context = isset($state['pagination_context']) && is_array($state['pagination_context'])
+            ? $state['pagination_context']
+            : [];
+        $boundary = $context[$url] ?? null;
+        if (!is_array($boundary)) {
+            return ['state' => $state, 'count' => 0, 'urls' => []];
+        }
+
+        $archiveUrl = trim((string) ($boundary['archive_url'] ?? ''));
+        $boundaryPage = (int) ($boundary['page'] ?? 0);
+        if ($archiveUrl === '' || $boundaryPage < 2) {
+            return ['state' => $state, 'count' => 0, 'urls' => []];
+        }
+
+        $urls = isset($state['urls']) && is_array($state['urls']) ? array_values($state['urls']) : [];
+        $retained = [];
+        $prunedUrls = [];
+        $prunedCount = 0;
+        foreach ($urls as $candidateIndex => $candidateUrl) {
+            $identity = $context[$candidateUrl] ?? null;
+            $shouldPrune = $candidateIndex > $index
+                && is_array($identity)
+                && (string) ($identity['archive_url'] ?? '') === $archiveUrl
+                && (int) ($identity['page'] ?? 0) > $boundaryPage;
+            if ($shouldPrune) {
+                $prunedCount++;
+                $prunedUrls[] = $candidateUrl;
+                continue;
+            }
+
+            $retained[] = $candidateUrl;
+        }
+
+        if ($prunedCount === 0) {
+            return ['state' => $state, 'count' => 0, 'urls' => []];
+        }
+
+        $retainedSet = array_fill_keys($retained, true);
+        $state['urls'] = $retained;
+        $state['total_urls'] = count($retained);
+        $state['trusted_set'] = array_intersect_key(
+            is_array($state['trusted_set'] ?? null) ? $state['trusted_set'] : [],
+            $retainedSet
+        );
+        $state['pagination_set'] = array_intersect_key(
+            is_array($state['pagination_set'] ?? null) ? $state['pagination_set'] : [],
+            $retainedSet
+        );
+        $state['pagination_context'] = array_intersect_key($context, $retainedSet);
+
+        return ['state' => $state, 'count' => $prunedCount, 'urls' => array_values(array_unique($prunedUrls))];
+    }
+
+    /**
+     * Reapply request-local pagination boundaries after draining concurrent targeted intake.
+     *
+     * @param array<string,mixed> $state Active queue state.
+     * @param array<string,string> $boundaries Boundary pagination URL keyed by canonical archive.
+     * @return array{state:array<string,mixed>,count:int,urls:array<int,string>}
+     */
+    private static function applyPaginationBoundaries(array $state, array $boundaries): array
+    {
+        $prunedCount = 0;
+        $prunedUrls = [];
+        foreach ($boundaries as $boundaryUrl) {
+            $urls = isset($state['urls']) && is_array($state['urls']) ? array_values($state['urls']) : [];
+            $boundaryIndex = array_search($boundaryUrl, $urls, true);
+            if ($boundaryIndex === false) {
+                continue;
+            }
+
+            $pruned = self::prunePaginationTail($state, $boundaryUrl, (int) $boundaryIndex);
+            $state = $pruned['state'];
+            $prunedCount += $pruned['count'];
+            $prunedUrls = array_merge($prunedUrls, $pruned['urls']);
+        }
+
+        return [
+            'state' => $state,
+            'count' => $prunedCount,
+            'urls' => array_values(array_unique($prunedUrls)),
+        ];
+    }
+
+    /**
      * Build the full-run plan in memory using only the captured intent snapshot.
      *
      * @param array<string,mixed> $intentInputs Planning snapshot from queue state.
      * @param string $runId Active run identifier.
      * @param string $intentSignature Intent signature for guarded last_activity touches.
-     * @return array{urls:array<int,string>,prepare_source:string,resolved_sitemap_urls:array<int,string>,resolved_sitemap_count:int}
+     * @return array{
+     *   urls:array<int,string>,
+     *   prepare_source:string,
+     *   resolved_sitemap_urls:array<int,string>,
+     *   resolved_sitemap_count:int,
+     *   date_archive_urls:array<int,string>,
+     *   pagination_urls:array<int,string>,
+     *   pagination_context:array<string,array{archive_url:string,page:int}>
+     * }
      */
     private static function buildPreparationPlan(array $intentInputs, string $runId, string $intentSignature): array
     {
@@ -873,6 +1070,9 @@ final class Runner
         $resolvedSitemapUrls = [];
         $preparedUrls = [];
         $prepareSource = 'sitemaps';
+        $dateArchiveUrls = [];
+        $paginationUrls = [];
+        $paginationContext = [];
 
         if ($sitemaps !== []) {
             $resolvedSitemapUrls = self::finalizePreparedUrls(Sitemap::resolveUrls($sitemaps), $intentInputs);
@@ -908,6 +1108,41 @@ final class Runner
             }
         }
 
+        if (!empty($intentInputs['date_archives_enabled'])) {
+            $dateArchiveUrls = self::finalizePreparedUrls(
+                InvalidatorDateArchiveBridge::resolveUrls(),
+                $intentInputs
+            );
+            if ($dateArchiveUrls !== []) {
+                $preparedUrls = self::finalizePreparedUrls(
+                    array_merge($preparedUrls, $dateArchiveUrls),
+                    $intentInputs
+                );
+                $dateArchiveUrls = array_values(array_intersect($dateArchiveUrls, $preparedUrls));
+            }
+        }
+
+        $paginationSettings = is_array($intentInputs['archive_pagination_settings'] ?? null)
+            ? $intentInputs['archive_pagination_settings']
+            : [];
+        if ($paginationSettings !== []) {
+            $paginationTargets = InvalidatorArchivePaginationBridge::resolveTargets($paginationSettings);
+            $paginationUrls = self::finalizePreparedUrls(
+                is_array($paginationTargets['urls'] ?? null) ? $paginationTargets['urls'] : [],
+                $intentInputs
+            );
+            $normalSet = array_fill_keys($preparedUrls, true);
+            $paginationUrls = array_values(array_filter(
+                $paginationUrls,
+                static fn(string $url): bool => !isset($normalSet[$url])
+            ));
+            $paginationContext = self::normalizePaginationContext(
+                is_array($paginationTargets['context'] ?? null) ? $paginationTargets['context'] : [],
+                $paginationUrls
+            );
+            $preparedUrls = array_merge($preparedUrls, $paginationUrls);
+        }
+
         Queue::touchPreparingActivity($runId, $intentSignature);
 
         return [
@@ -915,7 +1150,42 @@ final class Runner
             'prepare_source' => $prepareSource,
             'resolved_sitemap_urls' => $resolvedSitemapUrls,
             'resolved_sitemap_count' => count($resolvedSitemapUrls),
+            'date_archive_urls' => $dateArchiveUrls,
+            'pagination_urls' => $paginationUrls,
+            'pagination_context' => $paginationContext,
         ];
+    }
+
+    /**
+     * Canonicalize generation-owned pagination metadata for the retained URL subset.
+     *
+     * @param array<string,array<string,mixed>> $context Raw pagination metadata.
+     * @param array<int,string> $paginationUrls Retained canonical pagination URLs.
+     * @return array<string,array{archive_url:string,page:int}>
+     */
+    private static function normalizePaginationContext(array $context, array $paginationUrls): array
+    {
+        $paginationSet = array_fill_keys($paginationUrls, true);
+        $normalized = [];
+        foreach ($context as $url => $identity) {
+            if (!is_array($identity)) {
+                continue;
+            }
+
+            $url = Sitemap::canonicalizeUrl((string) $url);
+            $archiveUrl = Sitemap::canonicalizeUrl((string) ($identity['archive_url'] ?? ''));
+            $page = (int) ($identity['page'] ?? 0);
+            if ($url === '' || $archiveUrl === '' || $page < 2 || !isset($paginationSet[$url])) {
+                continue;
+            }
+
+            $normalized[$url] = [
+                'archive_url' => $archiveUrl,
+                'page' => $page,
+            ];
+        }
+
+        return $normalized;
     }
 
     /**

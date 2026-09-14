@@ -17,6 +17,7 @@ use Ekesto\CacheInvalidator\Integrations\Multilingual\LanguageResolverInterface;
 use Ekesto\CacheInvalidator\Integrations\Multilingual\ResolverContext;
 use Ekesto\CacheInvalidator\Integrations\Multilingual\ResolverMetadataInterface;
 use Ekesto\CacheInvalidator\Resolvers\ArchiveResolver;
+use Ekesto\CacheInvalidator\Resolvers\DateArchiveResolver;
 use Ekesto\CacheInvalidator\Resolvers\PostTypeExpansionResolver;
 use Ekesto\CacheInvalidator\Resolvers\RelationshipGraphResolver;
 use Ekesto\CacheInvalidator\Resolvers\RelationshipResolver;
@@ -51,6 +52,9 @@ final class InvalidationEngine
      * @var array<int,array{post:\WP_Post,template_type:string,conditions:array<int,string>}>
      */
     private static array $elementorPresentationDeletionSnapshots = [];
+
+    /** @var array<int,\WP_Post> Request-local post states captured before database updates. */
+    private static array $postUpdateSnapshots = [];
 
     /** Prefix for atomic, cross-request content lifecycle correlation leases. */
     private const OPTION_CONTENT_LIFECYCLE_CORRELATION_PREFIX = 'ekesto_ca_content_correlation_';
@@ -137,11 +141,40 @@ final class InvalidationEngine
      */
     public static function registerHooks(): void
     {
+        add_action('pre_post_update', [self::class, 'handlePrePostUpdate'], 10, 2);
         add_action('transition_post_status', [self::class, 'handleTransitionPostStatus'], 10, 3);
         add_action('save_post', [self::class, 'handleSavePost'], 20, 3);
         add_action('before_delete_post', [self::class, 'handleBeforeDeletePost'], 10, 2);
         add_action('deleted_post', [self::class, 'handleDeletedPost'], 20, 2);
         add_action('untrashed_post', [self::class, 'handleUntrashedPost'], 20, 1);
+    }
+
+    /**
+     * Capture the old native Post state before WordPress writes an update.
+     *
+     * @param int                 $postId Post ID.
+     * @param array<string,mixed> $data   Incoming post data.
+     * @return void
+     */
+    public static function handlePrePostUpdate(int $postId, array $data): void
+    {
+        unset($data);
+        $postId = absint($postId);
+        if (
+            $postId <= 0
+            || !InvalidatorRuntime::settingsRepository()->isInvalidationEnabled()
+            || !self::dateArchivesAreEnabled()
+            || isset(self::$postUpdateSnapshots[$postId])
+        ) {
+            return;
+        }
+
+        $post = get_post($postId);
+        if (!$post instanceof \WP_Post || sanitize_key((string) $post->post_type) !== 'post') {
+            return;
+        }
+
+        self::$postUpdateSnapshots[$postId] = clone $post;
     }
 
     /**
@@ -164,11 +197,8 @@ final class InvalidationEngine
         }
 
         $postId = (int) $postObj->ID;
-        $oldPost = clone $postObj;
+        $oldPost = self::$postUpdateSnapshots[$postId] ?? clone $postObj;
         $oldPost->post_status = $oldStatus;
-        $newPost = clone $postObj;
-        $newPost->post_status = $newStatus;
-
         if ($oldStatus === 'publish' && $newStatus === 'trash') {
             if (self::handleElementorPresentationTrashTransition($postObj)) {
                 return;
@@ -186,7 +216,11 @@ final class InvalidationEngine
                 return;
             }
 
-            self::invalidateForPost($postObj, 'deleted');
+            self::invalidateForPost(
+                post: $postObj,
+                reason: 'deleted',
+                previousPost: $oldPost
+            );
             return;
         }
 
@@ -203,7 +237,36 @@ final class InvalidationEngine
                 return;
             }
 
-            self::invalidateForPost($postObj, 'access_restricted');
+            self::invalidateForPost(
+                post: $postObj,
+                reason: 'access_restricted',
+                previousPost: $oldPost
+            );
+            return;
+        }
+
+        if ($oldStatus === 'publish' && $newStatus !== 'publish') {
+            if (!self::dateArchivesAreEnabled()) {
+                return;
+            }
+
+            if (self::shouldSuppressElementorPresentationTrigger($postObj, 'transition_post_status', false)) {
+                return;
+            }
+
+            if (self::routeStructuralTrigger($postObj, 'transition_post_status')) {
+                return;
+            }
+
+            if (self::shouldSkipDuplicateEvent($postId, 'access_restricted:content')) {
+                return;
+            }
+
+            self::invalidateForPost(
+                post: $postObj,
+                reason: 'access_restricted',
+                previousPost: $oldPost
+            );
             return;
         }
 
@@ -241,6 +304,9 @@ final class InvalidationEngine
             return;
         }
 
+        $previousPost = self::$postUpdateSnapshots[$postId] ?? null;
+        unset(self::$postUpdateSnapshots[$postId]);
+
         if (self::shouldSuppressElementorPresentationTrigger($post, 'save_post', false)) {
             return;
         }
@@ -261,7 +327,9 @@ final class InvalidationEngine
         self::invalidateForPost(
             $post,
             'update_published',
-            self::resolveContentLifecycleCorrelationId($postId, 'update_published:content')
+            self::resolveContentLifecycleCorrelationId($postId, 'update_published:content'),
+            $previousPost,
+            true
         );
     }
 
@@ -408,6 +476,23 @@ final class InvalidationEngine
         }
 
         $postObj = $post instanceof \WP_Post ? $post : get_post($postId);
+        if (
+            $postObj instanceof \WP_Post
+            && sanitize_key((string) $postObj->post_type) === 'post'
+            && (string) $postObj->post_status === 'publish'
+            && self::dateArchivesAreEnabled()
+        ) {
+            if (!self::shouldSkipDuplicateEvent($postId, 'deleted:content')) {
+                self::invalidateForPost(
+                    post: $postObj,
+                    reason: 'deleted',
+                    previousPost: $postObj,
+                    currentPostExists: false
+                );
+            }
+            return;
+        }
+
         LifecycleProbe::log('deleted_post_noop', $postObj instanceof \WP_Post ? $postObj : null, [
             'hook_name' => 'deleted_post',
             'hook_priority' => 20,
@@ -1364,13 +1449,17 @@ final class InvalidationEngine
      *
      * @param \WP_Post $post Triggering post.
      * @param string   $reason Reason key for diagnostics / downstream warmup trigger.
-     * @param string   $correlationId Shared lifecycle correlation ID, when available.
+     * @param string        $correlationId Shared lifecycle correlation ID, when available.
+     * @param \WP_Post|null $previousPost Previous post state, when captured before an update.
+     * @param bool          $currentPostExists Whether the triggering post still exists after the event.
      * @return void
      */
     private static function invalidateForPost(
         \WP_Post $post,
         string $reason,
-        string $correlationId = ''
+        string $correlationId = '',
+        ?\WP_Post $previousPost = null,
+        bool $currentPostExists = true
     ): void
     {
         if (GlobalInvalidationExecutor::hasGlobalInvalidationRun()) {
@@ -1424,6 +1513,9 @@ final class InvalidationEngine
         $selectedTargetPostIds = [];
         $targetPostIds = [];
         $archiveUrls = [];
+        $archivePaginationUrls = [];
+        $archivePaginationTargets = [];
+        $dateArchiveUrls = [];
         $untrustedUrlTargets = [];
         $baselineTargetPostIds = [];
         $baselineTargetUrls = [];
@@ -1591,21 +1683,74 @@ final class InvalidationEngine
             'targeted_empty' => false,
         ];
         $triggerPostTypeConfig = $settingsRepository->getPostTypeConfig($postType);
-        $archiveExpansionEnabled =
+        $postTypeArchiveExpansionEnabled =
             $triggerPostTypeConfig !== null
             && ($triggerPostTypeConfig['enabled'] ?? false)
             && !empty($triggerPostTypeConfig['archives_enabled']);
+        $taxonomyArchiveExpansionEnabled =
+            $triggerPostTypeConfig !== null
+            && ($triggerPostTypeConfig['enabled'] ?? false)
+            && !empty($triggerPostTypeConfig['taxonomy_archives_enabled']);
 
-        if ($archiveExpansionEnabled && ($configuredTargetingPath || $postSelectorHasSelectors)) {
+        if (($postTypeArchiveExpansionEnabled || $taxonomyArchiveExpansionEnabled) && ($configuredTargetingPath || $postSelectorHasSelectors)) {
             $archiveSelectorOutcome = ArchiveResolver::resolveForPostOutcome(
-                $post,
-                !empty($triggerPostTypeConfig['taxonomy_archives_enabled'])
+                post: $post,
+                includeTaxonomyArchives: $taxonomyArchiveExpansionEnabled,
+                includePostTypeArchive: $postTypeArchiveExpansionEnabled
             );
             $archiveUrls = is_array($archiveSelectorOutcome['urls'] ?? null) ? $archiveSelectorOutcome['urls'] : [];
+            $archivePaginationUrls = is_array($archiveSelectorOutcome['pagination_urls'] ?? null)
+                ? $archiveSelectorOutcome['pagination_urls']
+                : [];
+            $archivePaginationTargets = is_array($archiveSelectorOutcome['pagination_targets'] ?? null)
+                ? $archiveSelectorOutcome['pagination_targets']
+                : [];
         }
 
+        $dateArchiveExpansionEnabled =
+            $postType === 'post'
+            && $triggerPostTypeConfig !== null
+            && !empty($triggerPostTypeConfig['enabled'])
+            && !empty($triggerPostTypeConfig['date_archives_enabled']);
+        if ($dateArchiveExpansionEnabled) {
+            $dateArchiveUrls = DateArchiveResolver::resolveForLifecycle(
+                $previousPost,
+                $currentPostExists ? $post : null
+            );
+            Debug::verbose('date archive lifecycle resolution', [
+                'post_id' => $postId,
+                'reason' => $reason,
+                'previous_status' => $previousPost instanceof \WP_Post ? (string) $previousPost->post_status : '',
+                'previous_date' => $previousPost instanceof \WP_Post ? (string) $previousPost->post_date : '',
+                'current_status' => $currentPostExists ? (string) $post->post_status : '',
+                'current_date' => $currentPostExists ? (string) $post->post_date : '',
+                'url_count' => count($dateArchiveUrls),
+            ]);
+            $datePaginationDepth = $triggerPostTypeConfig['date_archive_pagination_depth'] ?? null;
+            if (is_int($datePaginationDepth)) {
+                foreach ($dateArchiveUrls as $dateArchiveUrl) {
+                    $archivePaginationTargets[] = [
+                        'kind' => 'date',
+                        'archive_url' => $dateArchiveUrl,
+                        'depth' => $datePaginationDepth,
+                    ];
+                    $archivePaginationUrls = array_merge(
+                        $archivePaginationUrls,
+                        \Ekesto\CacheInvalidator\Resolvers\ArchivePaginationUrlGenerator::generate(
+                            $dateArchiveUrl,
+                            $datePaginationDepth
+                        )
+                    );
+                }
+            }
+        }
+
+        $normalArchiveUrls = array_values(array_diff($archiveUrls, $archivePaginationUrls));
+        $normalArchiveUrls = array_merge($normalArchiveUrls, $dateArchiveUrls, $baselineTargetUrls);
+        $archivePaginationUrls = TrustDecider::normalizeUrls(array_diff($archivePaginationUrls, $normalArchiveUrls));
         $targetPostIds = TrustDecider::normalizePostIds(array_merge($targetPostIds, $baselineTargetPostIds));
-        $archiveUrls = TrustDecider::normalizeUrls(array_merge($archiveUrls, $baselineTargetUrls));
+        $archiveUrls = TrustDecider::normalizeUrls(array_merge($normalArchiveUrls, $archivePaginationUrls));
+        $dateArchiveUrls = TrustDecider::normalizeUrls($dateArchiveUrls);
 
         $archiveSelectorHasSelectors = !empty($archiveSelectorOutcome['has_selectors']);
         $archiveSelectorIntent = (string) ($archiveSelectorOutcome['intent'] ?? SelectorResolver::INTENT_TARGETED);
@@ -1800,6 +1945,8 @@ final class InvalidationEngine
             'trigger_post_type' => $postType,
             'trigger_event' => $reason,
             'reason' => $reason,
+            'archive_pagination_targets' => $archivePaginationTargets,
+            'archive_pagination_urls' => $archivePaginationUrls,
         ];
         if ($isExcludedPostTypeDirectTargeting) {
             $purgeContext['intent'] = 'content';
@@ -1849,6 +1996,9 @@ final class InvalidationEngine
             return;
         }
         $fanoutLanguages = TrustDecider::normalizeStringList((array) ($result['fanout_languages'] ?? []));
+        if (!empty($result['localized_pagination'])) {
+            $archivePaginationUrls = TrustDecider::normalizeUrls((array) ($result['pagination_urls'] ?? []));
+        }
         $baselineTrustedUrls = TrustDecider::normalizeUrls(FanoutPolicy::expandUrls(
             $baselineTrustedUrls,
             $resolver,
@@ -1874,6 +2024,16 @@ final class InvalidationEngine
                 $resolver,
                 $fanoutLanguages
             ),
+            TrustDecider::ORIGIN_DATE_ARCHIVES => FanoutPolicy::expandUrls(
+                $dateArchiveUrls,
+                $resolver,
+                $fanoutLanguages
+            ),
+            TrustDecider::ORIGIN_ARCHIVE_PAGINATION => FanoutPolicy::expandUrls(
+                $archivePaginationUrls,
+                $resolver,
+                $fanoutLanguages
+            ),
         ]);
         $trustedUrls = TrustDecider::normalizeUrls(array_merge(
             $trustedUrls,
@@ -1881,9 +2041,13 @@ final class InvalidationEngine
             $relationshipTrustedUrls
         ));
         $trustedUrls = TrustDecider::intersectWithUrls($trustedUrls, $purgedUrls);
+        $purgedPaginationUrls = TrustDecider::intersectWithUrls(
+            FanoutPolicy::expandUrls($archivePaginationUrls, $resolver, $fanoutLanguages),
+            $purgedUrls
+        );
         Debug::verbose('[ECI] trust classification', [
             'trusted' => count($trustedUrls),
-            'origin' => 'selected+relationship',
+            'origin' => 'selected+relationship+date_archives',
             'relationship_candidates' => count($relationshipTrustedUrls),
         ]);
         if (!empty($archiveUrls)) {
@@ -1912,6 +2076,11 @@ final class InvalidationEngine
             'post_ids' => $targetPostIds,
             'urls' => [],
             'archives' => $archiveUrls,
+            'date_archives' => $dateArchiveUrls,
+            'pagination_urls' => $purgedPaginationUrls,
+            'pagination_context' => !empty($result['localized_pagination'])
+                ? (array) ($result['pagination_context'] ?? [])
+                : \Ekesto\CacheInvalidator\Resolvers\ArchivePaginationUrlGenerator::getGeneratedContext($purgedPaginationUrls),
             'self_targets' => $untrustedUrlTargets,
             'purged_urls_directly' => $purgedUrlsDirectly,
             'purge_skipped_urls' => $purgeSkippedUrls,
@@ -2016,6 +2185,7 @@ final class InvalidationEngine
         if ($splitActive) {
             $syncContext = array_merge($context, [
                 'trusted_urls' => $syncTrustedUrls,
+                'pagination_urls' => TrustDecider::intersectWithUrls($purgedPaginationUrls, $syncUrls),
                 'split_mode' => 'sync',
             ]);
 
@@ -2058,7 +2228,8 @@ final class InvalidationEngine
                 'trigger_language' => $triggerLanguage,
                 'immediate_target_page_ids' => [],
                 'immediate_target_urls' => $asyncUrls,
-                'immediate_trusted_urls' => [],
+                'immediate_trusted_urls' => TrustDecider::intersectWithUrls($purgedPaginationUrls, $asyncUrls),
+                'immediate_pagination_urls' => TrustDecider::intersectWithUrls($purgedPaginationUrls, $asyncUrls),
                 'correlation_id' => $asyncCorrelationId,
                 'split_mode' => 'async_tail',
             ]);
@@ -2092,6 +2263,23 @@ final class InvalidationEngine
 
         /** Emit canonical invalidation payload via shared helper boundary. */
         EmissionHelper::emit($emissionPayload['urls'], $context);
+    }
+
+    /**
+     * Whether native Post date archive resolution is enabled and currently supported.
+     *
+     * @return bool
+     */
+    private static function dateArchivesAreEnabled(): bool
+    {
+        if (!DateArchiveResolver::supportsCurrentPermalinks()) {
+            return false;
+        }
+
+        $config = InvalidatorRuntime::settingsRepository()->getPostTypeConfig('post');
+        return is_array($config)
+            && !empty($config['enabled'])
+            && !empty($config['date_archives_enabled']);
     }
 
     /**

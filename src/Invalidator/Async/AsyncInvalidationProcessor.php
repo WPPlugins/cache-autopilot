@@ -101,6 +101,8 @@ final class AsyncInvalidationProcessor
         $resolver = LanguageResolverFactory::create();
         $allPurgedUrls = [];
         $allTrustedUrls = [];
+        $allPaginationUrls = [];
+        $allPaginationContext = [];
         $processedPostCount = 0;
         $jobTriggerKinds = [];
         $jobTriggerReasons = [];
@@ -148,6 +150,12 @@ final class AsyncInvalidationProcessor
                 'reason' => $jobReason,
                 'trigger_post_id' => (int) ($job['trigger_post_id'] ?? 0),
                 'trigger_post_type' => $triggerPostType,
+                'archive_pagination_targets' => is_array($job['archive_pagination_targets'] ?? null)
+                    ? $job['archive_pagination_targets']
+                    : [],
+                'archive_pagination_urls' => is_array($job['immediate_pagination_urls'] ?? null)
+                    ? $job['immediate_pagination_urls']
+                    : [],
             ];
 
             if ($triggerKind !== '') {
@@ -168,6 +176,12 @@ final class AsyncInvalidationProcessor
                     : [];
 
                 if (!empty($asyncUrls)) {
+                    $asyncPaginationUrls = is_array($job['immediate_pagination_urls'] ?? null)
+                        ? $job['immediate_pagination_urls']
+                        : [];
+                    $asyncPaginationContext = is_array($job['immediate_pagination_context'] ?? null)
+                        ? $job['immediate_pagination_context']
+                        : [];
                     // Preserve the sync partition's identity so one editor save remains one targeted update group.
                     EmissionHelper::emit($asyncUrls, [
                         'trigger_class' => 'async',
@@ -178,6 +192,9 @@ final class AsyncInvalidationProcessor
                         'trigger_post_type' => $triggerPostType,
                         'correlation_id' => $jobCorrelationId,
                         'split_mode' => 'async_tail',
+                        'trusted_urls' => $asyncPaginationUrls,
+                        'pagination_urls' => $asyncPaginationUrls,
+                        'pagination_context' => $asyncPaginationContext,
                     ]);
                 }
 
@@ -219,6 +236,35 @@ final class AsyncInvalidationProcessor
                     $allTrustedUrls,
                     FanoutPolicy::expandUrls($immediateTrustedUrls, $resolver, $jobFanoutLanguages)
                 );
+            }
+            $immediatePaginationUrls = is_array($job['immediate_pagination_urls'] ?? null)
+                ? $job['immediate_pagination_urls']
+                : [];
+            if (!empty($immediateResult['localized_pagination'])) {
+                $immediatePaginationUrls = is_array($immediateResult['pagination_urls'] ?? null)
+                    ? $immediateResult['pagination_urls']
+                    : [];
+            }
+            if ($immediatePaginationUrls !== []) {
+                if (!empty($immediateResult['localized_pagination'])) {
+                    $allPaginationUrls = array_merge($allPaginationUrls, $immediatePaginationUrls);
+                    $allTrustedUrls = array_merge($allTrustedUrls, $immediatePaginationUrls);
+                    $allPaginationContext += is_array($immediateResult['pagination_context'] ?? null)
+                        ? $immediateResult['pagination_context']
+                        : [];
+                } else {
+                    $allPaginationUrls = array_merge(
+                        $allPaginationUrls,
+                        FanoutPolicy::expandUrls($immediatePaginationUrls, $resolver, $jobFanoutLanguages)
+                    );
+                    $allPaginationContext += self::expandPaginationContext(
+                        is_array($job['immediate_pagination_context'] ?? null)
+                            ? $job['immediate_pagination_context']
+                            : [],
+                        $resolver,
+                        $jobFanoutLanguages
+                    );
+                }
             }
 
             // 2. Deep/supplemental processing by trigger kind.
@@ -272,6 +318,11 @@ final class AsyncInvalidationProcessor
             TrustDecider::normalizeUrls($allTrustedUrls),
             $allPurgedUrls
         );
+        $paginationUrls = TrustDecider::intersectWithUrls(
+            TrustDecider::normalizeUrls($allPaginationUrls),
+            $allPurgedUrls
+        );
+        $paginationContext = array_intersect_key($allPaginationContext, array_fill_keys($paginationUrls, true));
         $uniqueCorrelationIds = array_values(array_unique($jobCorrelationIds));
         $emissionCorrelationId = $uniqueCorrelationIds[0] ?? '';
         $context = [
@@ -291,6 +342,8 @@ final class AsyncInvalidationProcessor
             'fanout_mode' => $fanoutMode,
             'fanout_languages' => $fanoutLanguages,
             'trusted_urls' => $trustedUrls,
+            'pagination_urls' => $paginationUrls,
+            'pagination_context' => $paginationContext,
         ];
         if ($emissionCorrelationId !== '') {
             $context['correlation_id'] = $emissionCorrelationId;
@@ -312,6 +365,49 @@ final class AsyncInvalidationProcessor
         ]);
 
         EmissionHelper::emit($emissionPayload['urls'], $context);
+    }
+
+    /**
+     * Expand generation-owned pagination metadata across resolved languages.
+     *
+     * @param array<string,array<string,mixed>> $context Pagination URL metadata.
+     * @param LanguageResolverInterface|null $resolver Active language resolver.
+     * @param array<int,string> $languages Target languages.
+     * @return array<string,array{archive_url:string,page:int}>
+     */
+    private static function expandPaginationContext(
+        array $context,
+        ?LanguageResolverInterface $resolver,
+        array $languages
+    ): array {
+        $expanded = [];
+        foreach ($context as $url => $identity) {
+            if (!is_array($identity)) {
+                continue;
+            }
+
+            $url = trim((string) $url);
+            $archiveUrl = trim((string) ($identity['archive_url'] ?? ''));
+            $page = (int) ($identity['page'] ?? 0);
+            if ($url === '' || $archiveUrl === '' || $page < 2) {
+                continue;
+            }
+
+            $expanded[$url] = ['archive_url' => $archiveUrl, 'page' => $page];
+            if ($resolver === null) {
+                continue;
+            }
+
+            foreach ($languages as $language) {
+                $mappedUrl = trim((string) $resolver->mapPermalink($url, (string) $language));
+                $mappedArchiveUrl = trim((string) $resolver->mapPermalink($archiveUrl, (string) $language));
+                if ($mappedUrl !== '' && $mappedArchiveUrl !== '') {
+                    $expanded[$mappedUrl] = ['archive_url' => $mappedArchiveUrl, 'page' => $page];
+                }
+            }
+        }
+
+        return $expanded;
     }
 
     /**

@@ -210,6 +210,8 @@ final class SettingsAdminPage
                 'styleHandle' => Settings::STYLE_HANDLE,
                 'pluginVersion' => PluginMetadata::VERSION,
                 'isPremium' => ProEntitlement::canUseProFeatures(),
+                'dateArchivesSupported' => trim((string) get_option('permalink_structure', '')) !== '',
+                'permalinksUrl' => esc_url_raw(admin_url('options-permalink.php')),
             ],
             'initial' => $this->payloadBuilder->buildSettingsPayload(),
             'supportDebug' => SupportLog::getStatusForUi(),

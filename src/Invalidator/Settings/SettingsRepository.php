@@ -143,6 +143,12 @@ final class SettingsRepository
 
         $config = [
             'archives_enabled' => $this->strictBoolFromMap($normalizedRaw, 'archives_enabled', false),
+            'post_type_archive_pagination_depth' => $this->normalizePaginationDepth($normalizedRaw['post_type_archive_pagination_depth'] ?? null),
+            'date_archives_enabled' => $postType === 'post'
+                && $this->strictBoolFromMap($normalizedRaw, 'date_archives_enabled', false),
+            'date_archive_pagination_depth' => $postType === 'post'
+                ? $this->normalizePaginationDepth($normalizedRaw['date_archive_pagination_depth'] ?? null)
+                : null,
             'enabled' => $this->strictBoolFromMap($normalizedRaw, 'enabled', false),
             'tags_enabled' => $this->strictBoolFromMap($normalizedRaw, 'tags_enabled', false),
             'target_mode' => $targetMode,
@@ -151,6 +157,7 @@ final class SettingsRepository
             'expand_post_types' => $expandPostTypes,
             'propagation' => $propagation,
             'taxonomy_archives_enabled' => $this->strictBoolFromMap($normalizedRaw, 'taxonomy_archives_enabled', false),
+            'taxonomy_archive_pagination_depth' => $this->normalizePaginationDepth($normalizedRaw['taxonomy_archive_pagination_depth'] ?? null),
         ];
 
         ksort($config, SORT_STRING);
@@ -673,5 +680,16 @@ final class SettingsRepository
         }
 
         return is_bool($map[$key]) ? $map[$key] : $default;
+    }
+
+    /** @param mixed $value @return int|null */
+    private function normalizePaginationDepth($value): ?int
+    {
+        if (!is_int($value) && !(is_string($value) && preg_match('/^\d+$/', $value) === 1)) {
+            return null;
+        }
+
+        $depth = (int) $value;
+        return $depth >= 1 && $depth <= 10 ? $depth : null;
     }
 }

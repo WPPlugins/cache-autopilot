@@ -11,27 +11,36 @@
             width: 75px;
         }
         &:nth-child(3) {
-            width: 190px;
+            width: 180px;
         }
-        &:nth-child(4),
+        &:nth-child(4) {
+            width: 65px;
+        }
         &:nth-child(5) {
-            width: 70px;
+            width: 65px;
         }
         &:nth-child(6) {
-            width: 50px;
+            width: 42px;
             text-align: right;
         }
-        &:nth-child(7),
+        &:nth-child(7) {
+            width: 55px;
+            text-align: right;
+        }
         &:nth-child(8) {
-            width: 70px;
+            width: 76px;
             text-align: right;
         }
         &:nth-child(9) {
-            width: 50px;
+            width: 40px;
             padding-left: 0;
             padding-right: 0;
             text-align: center;
         }
+    }
+
+    &.widefat th:not(tbody th) {
+        font-size: $font-size-small;
     }
 
     td {

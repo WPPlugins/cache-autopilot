@@ -44,6 +44,7 @@ export function NextTextareaControl({ label, help, value, onChange, rows = 6 }) 
 }
 
 export function NextNumberControl({
+    className = "",
     label,
     help,
     value,
@@ -55,6 +56,7 @@ export function NextNumberControl({
 }) {
     return (
         <NumberControl
+            className={className}
             label={label}
             help={help}
             value={value}

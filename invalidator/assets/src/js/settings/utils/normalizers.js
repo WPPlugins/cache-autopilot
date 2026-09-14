@@ -133,6 +133,9 @@ export const normalizeRelationships = (relationships) => {
 
 export const defaultPostTypeConfig = () => ({
     archives_enabled: false,
+    post_type_archive_pagination_depth: null,
+    date_archives_enabled: false,
+    date_archive_pagination_depth: null,
     enabled: true,
     expand_post_types: [],
     relationships: [],
@@ -140,6 +143,7 @@ export const defaultPostTypeConfig = () => ({
     target_mode: "selected",
     target_page_ids: [],
     taxonomy_archives_enabled: false,
+    taxonomy_archive_pagination_depth: null,
     propagation: {
         relationships_enabled: true,
         taxonomies_enabled: true,
@@ -165,9 +169,26 @@ export const normalizePostTypeConfig = (config) => {
         typeof raw.taxonomy_archives_enabled === "boolean"
             ? raw.taxonomy_archives_enabled
             : fallback.taxonomy_archives_enabled;
+    const dateArchivesEnabled =
+        typeof raw.date_archives_enabled === "boolean"
+            ? raw.date_archives_enabled
+            : fallback.date_archives_enabled;
+    const normalizePaginationDepth = (value) => {
+        const depth = Number(value);
+        return Number.isInteger(depth) && depth >= 1 && depth <= 10
+            ? depth
+            : null;
+    };
 
     return {
         archives_enabled: archivesEnabled,
+        post_type_archive_pagination_depth: normalizePaginationDepth(
+            raw.post_type_archive_pagination_depth,
+        ),
+        date_archives_enabled: dateArchivesEnabled,
+        date_archive_pagination_depth: normalizePaginationDepth(
+            raw.date_archive_pagination_depth,
+        ),
         enabled: raw.enabled !== false,
         expand_post_types: normalizeRelationships(raw.expand_post_types),
         relationships: normalizedRelationships,
@@ -177,6 +198,9 @@ export const normalizePostTypeConfig = (config) => {
             : fallback.target_mode,
         target_page_ids: normalizeIds(raw.target_page_ids),
         taxonomy_archives_enabled: taxonomyArchivesEnabled,
+        taxonomy_archive_pagination_depth: normalizePaginationDepth(
+            raw.taxonomy_archive_pagination_depth,
+        ),
         propagation: {
             // Relationship propagation is implicit in relationship-graph mode.
             relationships_enabled: true,

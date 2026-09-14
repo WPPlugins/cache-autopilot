@@ -5,6 +5,8 @@ namespace Ekesto\CacheWarmup;
 
 use Ekesto\CacheWarmup\Debug;
 use Ekesto\CacheWarmup\Integrations\InvalidatorAdapterGate;
+use Ekesto\CacheWarmup\Integrations\InvalidatorArchivePaginationBridge;
+use Ekesto\CacheWarmup\Integrations\InvalidatorDateArchiveBridge;
 use Ekesto\CacheWarmup\Integrations\InvalidatorMultilingualBridge;
 use Ekesto\CacheWarmup\Multilingual\AdapterFactory;
 use Ekesto\CacheWarmup\Multilingual\LanguageAdapterInterface;
@@ -38,7 +40,7 @@ final class Queue
     private const MAX_CORRELATION_HISTORY = 1024;
 
     /** Planning snapshot version for async full preparation. */
-    private const PLAN_VERSION_ASYNC_FULL_V2 = 'async_full_v2';
+    private const PLAN_VERSION_ASYNC_FULL_V3 = 'async_full_v3';
 
     /**
      * Option key used as a cross-process lease lock to prevent concurrent runners.
@@ -81,6 +83,9 @@ final class Queue
             'warmed' => 0,
             'failed' => 0,
             'errors' => [],
+            'trusted_set' => [],
+            'pagination_set' => [],
+            'pagination_context' => [],
             'targeted_update_count' => 0,
             'seen_correlation_hashes' => [],
             'correlation_history_saturated' => false,
@@ -133,6 +138,9 @@ final class Queue
             'run_id' => '',
             'urls' => [],
             'trusted_set' => [],
+            'pagination_set' => [],
+            'pagination_context' => [],
+            'normal_set' => [],
             'seen_correlation_hashes' => [],
             'targeted_update_count' => 0,
             'correlation_history_saturated' => false,
@@ -1234,7 +1242,7 @@ final class Queue
         // 7) Create one provisional log row. Runner later transitions it to running in-place.
         $startMeta = [
             'source' => 'intent',
-            'plan_version' => self::PLAN_VERSION_ASYNC_FULL_V2,
+            'plan_version' => self::PLAN_VERSION_ASYNC_FULL_V3,
             'intent_signature' => $intentSignature,
             'intent_trigger_family' => $intentTriggerFamily,
             'intent_hashes' => $intentHashes,
@@ -1263,9 +1271,19 @@ final class Queue
      * @param array<int,string>    $urls Raw URL list to normalize/canonicalize.
      * @param string               $trigger Trigger key.
      * @param array<string,mixed>  $meta Optional metadata persisted on new single-run start.
+     * @param array<int,string>    $trustedUrls Trusted subset.
+     * @param array<int,string>    $paginationUrls Generated archive pagination subset.
+     * @param array<string,array<string,mixed>> $paginationContext Pagination archive identity and page metadata.
      * @return void
      */
-    public static function enqueueBatch(array $urls, string $trigger, array $meta = [], array $trustedUrls = []): void
+    public static function enqueueBatch(
+        array $urls,
+        string $trigger,
+        array $meta = [],
+        array $trustedUrls = [],
+        array $paginationUrls = [],
+        array $paginationContext = []
+    ): void
     {
         $canonicalUrls = [];
         $seen = [];
@@ -1298,6 +1316,17 @@ final class Queue
             $trustedCanonicalSet[$canonicalTrusted] = true;
         }
 
+        $paginationCanonicalSet = [];
+        foreach ($paginationUrls as $rawPaginationUrl) {
+            $canonicalPaginationUrl = Sitemap::canonicalizeUrl((string) $rawPaginationUrl);
+            if ($canonicalPaginationUrl !== '' && isset($seen[$canonicalPaginationUrl])) {
+                $paginationCanonicalSet[$canonicalPaginationUrl] = true;
+            }
+        }
+        $normalCanonicalSet = array_diff_key($seen, $paginationCanonicalSet);
+        $paginationContext = self::normalizePaginationContext($paginationContext);
+        $paginationContext = array_intersect_key($paginationContext, $paginationCanonicalSet);
+
         if (!InvalidatorAdapterGate::hasOperationalAdapter([
             'caller' => 'ecw_queue',
             'reason' => 'warmup',
@@ -1308,6 +1337,11 @@ final class Queue
 
         $state = self::get();
         self::recoverIfStale($state);
+        $preexistingPaginationSet = isset($state['pagination_set']) && is_array($state['pagination_set'])
+            ? $state['pagination_set']
+            : [];
+        $preexistingUrlSet = array_fill_keys(array_map('strval', (array) ($state['urls'] ?? [])), true);
+        $preexistingNormalSet = array_diff_key($preexistingUrlSet, $preexistingPaginationSet);
 
         $maxUrls = Repository::getInt('advanced.max_urls_per_run', Settings::DEFAULT_MAX_URLS_PER_RUN);
 
@@ -1333,7 +1367,10 @@ final class Queue
                 $trustedCanonicalSet,
                 $trigger,
                 $meta,
-                $maxUrls
+                $maxUrls,
+                $paginationCanonicalSet,
+                $normalCanonicalSet,
+                $paginationContext
             );
 
             if (empty($buffered['stale_run'])) {
@@ -1470,6 +1507,24 @@ final class Queue
                 $state['trusted_set'] = $mergedTrusted;
                 $didPersistState = true;
             }
+        }
+        $existingPagination = $preexistingPaginationSet;
+        $mergedPagination = array_diff_key(
+            $existingPagination + $paginationCanonicalSet,
+            $normalCanonicalSet + $preexistingNormalSet
+        );
+        if ($mergedPagination !== $existingPagination) {
+            $state['pagination_set'] = $mergedPagination;
+            $didPersistState = true;
+        }
+        $existingPaginationContext = self::normalizePaginationContext($state['pagination_context'] ?? []);
+        $mergedPaginationContext = array_intersect_key(
+            $existingPaginationContext + $paginationContext,
+            $mergedPagination
+        );
+        if ($mergedPaginationContext !== $existingPaginationContext) {
+            $state['pagination_context'] = $mergedPaginationContext;
+            $didPersistState = true;
         }
 
         if ($didPersistState) {
@@ -1655,7 +1710,7 @@ final class Queue
             $existingTrigger = (string) ($state['trigger'] ?? '');
 
             if (self::isRunLocked()) {
-                $buffered = self::bufferIntoRunningTargetedRun($state, [$url], [], $trigger, $meta, $maxUrls);
+                $buffered = self::bufferIntoRunningTargetedRun($state, [$url], [], $trigger, $meta, $maxUrls, [], [$url => true]);
                 if (empty($buffered['stale_run'])) {
                     return;
                 }
@@ -2055,6 +2110,9 @@ final class Queue
      * @param string $trigger Incoming trigger key.
      * @param array<string,mixed> $meta Incoming trigger metadata.
      * @param int $maxUrls Maximum unique URLs allowed in the run.
+     * @param array<string,bool> $paginationSet Pagination canonical URL set.
+     * @param array<string,bool> $normalSet Normal canonical URL set.
+     * @param array<string,array<string,mixed>> $paginationContext Pagination archive identity and page metadata.
      * @return array{did_add:bool,total_urls:int,stale_run:bool,lock_unavailable:bool}
      */
     private static function bufferIntoRunningTargetedRun(
@@ -2063,7 +2121,10 @@ final class Queue
         array $trustedSet,
         string $trigger,
         array $meta,
-        int $maxUrls
+        int $maxUrls,
+        array $paginationSet = [],
+        array $normalSet = [],
+        array $paginationContext = []
     ): array {
         $state = self::normalizeState($state);
         $runId = trim((string) ($state['run_id'] ?? ''));
@@ -2117,7 +2178,10 @@ final class Queue
                 $trustedSet,
                 $trigger,
                 $meta,
-                $maxUrls
+                $maxUrls,
+                $paginationSet,
+                $normalSet,
+                $paginationContext
             );
         } finally {
             if ($mutationToken !== '') {
@@ -2135,6 +2199,9 @@ final class Queue
      * @param string $trigger Incoming trigger key.
      * @param array<string,mixed> $meta Incoming trigger metadata.
      * @param int $maxUrls Maximum unique URLs allowed in the run.
+     * @param array<string,bool> $paginationSet Pagination canonical URL set.
+     * @param array<string,bool> $normalSet Normal canonical URL set.
+     * @param array<string,array<string,mixed>> $paginationContext Pagination archive identity and page metadata.
      * @return array{did_add:bool,total_urls:int,stale_run:bool,lock_unavailable:bool}
      */
     private static function persistRunningTargetedBuffer(
@@ -2143,7 +2210,10 @@ final class Queue
         array $trustedSet,
         string $trigger,
         array $meta,
-        int $maxUrls
+        int $maxUrls,
+        array $paginationSet = [],
+        array $normalSet = [],
+        array $paginationContext = []
     ): array {
         $runId = trim((string) ($state['run_id'] ?? ''));
         $buffer = self::getTargetedBuffer();
@@ -2196,13 +2266,35 @@ final class Queue
                 (array) $buffer['trusted_set'] + $trustedSet
             );
         }
+        $buffer['pagination_set'] = self::normalizeTrustedSet(array_diff_key(
+            (array) ($buffer['pagination_set'] ?? []) + $paginationSet,
+            $normalSet + array_diff_key(
+                array_fill_keys(array_map('strval', (array) ($state['urls'] ?? [])), true),
+                (array) ($state['pagination_set'] ?? [])
+            )
+        ));
+        $buffer['normal_set'] = self::normalizeTrustedSet(
+            (array) ($buffer['normal_set'] ?? []) + $normalSet
+        );
+        $buffer['pagination_context'] = array_intersect_key(
+            self::normalizePaginationContext((array) ($buffer['pagination_context'] ?? []) + $paginationContext),
+            $buffer['pagination_set']
+        );
 
         if ($trigger === 'cache_invalidation' && (string) ($state['trigger'] ?? '') !== 'cache_invalidation') {
             $buffer['promote_trigger'] = $trigger;
             $buffer['promote_meta'] = $meta;
         }
 
-        if ($didAdd || $correlationResult['did_change'] || $trustedSet !== [] || $buffer['promote_trigger'] !== '') {
+        if (
+            $didAdd
+            || $correlationResult['did_change']
+            || $trustedSet !== []
+            || $paginationSet !== []
+            || $normalSet !== []
+            || $paginationContext !== []
+            || $buffer['promote_trigger'] !== ''
+        ) {
             self::setTargetedBuffer($buffer);
         }
 
@@ -2243,6 +2335,16 @@ final class Queue
         $state['total_urls'] = count($state['urls']);
         $state['trusted_set'] = self::normalizeTrustedSet(
             (array) ($state['trusted_set'] ?? []) + (array) ($buffer['trusted_set'] ?? [])
+        );
+        $state['pagination_set'] = self::normalizeTrustedSet(array_diff_key(
+            (array) ($state['pagination_set'] ?? []) + (array) ($buffer['pagination_set'] ?? []),
+            (array) ($buffer['normal_set'] ?? [])
+        ));
+        $state['pagination_context'] = array_intersect_key(
+            self::normalizePaginationContext(
+                (array) ($state['pagination_context'] ?? []) + (array) ($buffer['pagination_context'] ?? [])
+            ),
+            $state['pagination_set']
         );
         $state['seen_correlation_hashes'] = self::normalizeCorrelationHashes(
             $buffer['seen_correlation_hashes'] ?? $state['seen_correlation_hashes']
@@ -2697,6 +2799,11 @@ final class Queue
             ? self::normalizeAttemptUrlList($state['urls'] ?? [])
             : self::normalizeUrlList($state['urls'] ?? []);
         $state['trusted_set'] = self::normalizeTrustedSet($state['trusted_set'] ?? []);
+        $state['pagination_set'] = self::normalizeTrustedSet($state['pagination_set'] ?? []);
+        $state['pagination_context'] = array_intersect_key(
+            self::normalizePaginationContext($state['pagination_context'] ?? []),
+            $state['pagination_set']
+        );
         $state['cursor'] = max(0, (int) ($state['cursor'] ?? 0));
         $state['warmed'] = max(0, (int) ($state['warmed'] ?? 0));
         $state['failed'] = max(0, (int) ($state['failed'] ?? 0));
@@ -2864,6 +2971,12 @@ final class Queue
             'run_id' => sanitize_text_field((string) ($buffer['run_id'] ?? '')),
             'urls' => self::normalizeUrlList($buffer['urls'] ?? []),
             'trusted_set' => self::normalizeTrustedSet($buffer['trusted_set'] ?? []),
+            'pagination_set' => self::normalizeTrustedSet($buffer['pagination_set'] ?? []),
+            'pagination_context' => array_intersect_key(
+                self::normalizePaginationContext($buffer['pagination_context'] ?? []),
+                self::normalizeTrustedSet($buffer['pagination_set'] ?? [])
+            ),
+            'normal_set' => self::normalizeTrustedSet($buffer['normal_set'] ?? []),
             'seen_correlation_hashes' => self::normalizeCorrelationHashes($buffer['seen_correlation_hashes'] ?? []),
             'targeted_update_count' => max(0, (int) ($buffer['targeted_update_count'] ?? 0)),
             'correlation_history_saturated' => !empty($buffer['correlation_history_saturated']),
@@ -2997,6 +3110,40 @@ final class Queue
     }
 
     /**
+     * Normalize generation-owned pagination archive identity and page metadata.
+     *
+     * @param mixed $context Raw pagination metadata map.
+     * @return array<string,array{archive_url:string,page:int}>
+     */
+    private static function normalizePaginationContext($context): array
+    {
+        if (!is_array($context)) {
+            return [];
+        }
+
+        $normalized = [];
+        foreach ($context as $url => $identity) {
+            if (!is_string($url) || !is_array($identity)) {
+                continue;
+            }
+
+            $url = trim($url);
+            $archiveUrl = trim((string) ($identity['archive_url'] ?? ''));
+            $page = (int) ($identity['page'] ?? 0);
+            if ($url === '' || $archiveUrl === '' || $page < 2) {
+                continue;
+            }
+
+            $normalized[$url] = [
+                'archive_url' => $archiveUrl,
+                'page' => $page,
+            ];
+        }
+
+        return $normalized;
+    }
+
+    /**
      * Normalize compact correlation hashes for persisted queue state.
      *
      * @param mixed $hashes Raw correlation hashes.
@@ -3046,6 +3193,10 @@ final class Queue
         $priorityPageIds = Repository::normalizePriorityPageIdsArray($priorityTargets['page_ids'] ?? []);
         $priorityHomeUrls = self::normalizeUrlList($priorityTargets['home_urls'] ?? []);
         $priorityPageFanoutEnabled = !empty($priorityTargets['fanout_enabled']);
+        $dateArchivesEnabled = InvalidatorDateArchiveBridge::isEnabled();
+        $archivePaginationSettings = class_exists(InvalidatorArchivePaginationBridge::class)
+            ? InvalidatorArchivePaginationBridge::captureSettings()
+            : [];
 
         $languageAdapterKey = $languageAdapter !== null && method_exists($languageAdapter, 'getKey')
             ? sanitize_key((string) $languageAdapter->getKey())
@@ -3054,7 +3205,7 @@ final class Queue
         $defaultLanguage = is_string($defaultLanguage) ? strtolower(trim($defaultLanguage)) : '';
 
         $intentInputs = [
-            'plan_version' => self::PLAN_VERSION_ASYNC_FULL_V2,
+            'plan_version' => self::PLAN_VERSION_ASYNC_FULL_V3,
             'sitemaps' => $sitemaps,
             'sitemaps_hash' => \Ekesto\CacheWarmup\Settings\SitemapSnapshotService::hashSitemapUrls($sitemaps),
             'manual_exclusions' => $manualExclusions,
@@ -3062,6 +3213,8 @@ final class Queue
             'priority_page_ids' => $priorityPageIds,
             'priority_home_urls' => $priorityHomeUrls,
             'priority_page_fanout_enabled' => $priorityPageFanoutEnabled,
+            'date_archives_enabled' => $dateArchivesEnabled,
+            'archive_pagination_settings' => $archivePaginationSettings,
             'max_urls_per_run' => max(1, $maxUrls),
             'multilingual_adapter_key' => $languageAdapterKey,
             'default_language' => $defaultLanguage,
@@ -3074,6 +3227,8 @@ final class Queue
             'priority_post_type_order' => self::hashIntentValue($postTypeOrder),
             'priority_page_ids' => self::hashIntentValue($priorityPageIds),
             'priority_home_urls' => self::hashIntentValue($priorityHomeUrls),
+            'date_archives' => self::hashIntentValue($dateArchivesEnabled),
+            'archive_pagination' => self::hashIntentValue($archivePaginationSettings),
             'multilingual' => self::hashIntentValue([
                 $languageAdapterKey,
                 $defaultLanguage,

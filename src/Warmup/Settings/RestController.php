@@ -878,6 +878,7 @@ final class RestController
             $row['mode_display_key'] = $modeDisplayKey;
             $row['is_merged'] = $isMerged;
             $row['is_updated'] = $isUpdated;
+            $row['not_warmed_urls'] = self::calculateNotWarmedUrls($row, $details);
             $row = array_merge(
                 $row,
                 self::buildLogEventPreview($details, $totalUrls, $queueRows, $activeQueueForRow, $showAllRows)
@@ -887,6 +888,36 @@ final class RestController
         }
 
         return $rows;
+    }
+
+    /**
+     * Calculate the summary count for processed URLs that did not warm.
+     *
+     * @param array<string,mixed> $row     Decorated log row.
+     * @param array<string,mixed> $details Decoded details payload.
+     * @return int Not-warmed URL count.
+     */
+    private static function calculateNotWarmedUrls(array $row, array $details): int
+    {
+        $totalUrls = max(0, (int) ($row['total_urls'] ?? 0));
+        $warmedUrls = max(0, (int) ($row['warmed_urls'] ?? 0));
+        $availableNotWarmed = max(0, $totalUrls - $warmedUrls);
+        $status = sanitize_key((string) ($row['status'] ?? ''));
+
+        if ($status === 'finished') {
+            return $availableNotWarmed;
+        }
+
+        $paginationNotFound = 0;
+        foreach (self::extractLogEventRows($details) as $eventRow) {
+            if (($eventRow['result'] ?? '') === 'pagination_not_found') {
+                $paginationNotFound++;
+            }
+        }
+
+        $failedUrls = max(0, (int) ($row['failed_urls'] ?? 0));
+
+        return min($availableNotWarmed, $failedUrls + $paginationNotFound);
     }
 
     /**

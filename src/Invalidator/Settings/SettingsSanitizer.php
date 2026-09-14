@@ -267,6 +267,12 @@ final class SettingsSanitizer
 
             $postTypeOut = [
                 'archives_enabled' => $this->strictBoolFromMap($normalizedConfig, 'archives_enabled', false),
+                'post_type_archive_pagination_depth' => $this->sanitizePaginationDepth($normalizedConfig['post_type_archive_pagination_depth'] ?? null),
+                'date_archives_enabled' => $postType === 'post'
+                    && $this->strictBoolFromMap($normalizedConfig, 'date_archives_enabled', false),
+                'date_archive_pagination_depth' => $postType === 'post'
+                    ? $this->sanitizePaginationDepth($normalizedConfig['date_archive_pagination_depth'] ?? null)
+                    : null,
                 'enabled' => $this->strictBoolFromMap($normalizedConfig, 'enabled', false),
                 'tags_enabled' => $this->strictBoolFromMap($normalizedConfig, 'tags_enabled', false),
                 'target_mode' => $targetMode,
@@ -275,6 +281,7 @@ final class SettingsSanitizer
                 'propagation' => $this->sanitizePropagation($propagationIn),
                 'relationships' => $relationships,
                 'taxonomy_archives_enabled' => $this->strictBoolFromMap($normalizedConfig, 'taxonomy_archives_enabled', false),
+                'taxonomy_archive_pagination_depth' => $this->sanitizePaginationDepth($normalizedConfig['taxonomy_archive_pagination_depth'] ?? null),
             ];
 
             ksort($postTypeOut, SORT_STRING);
@@ -673,6 +680,22 @@ final class SettingsSanitizer
         }
 
         return $normalized;
+    }
+
+    /**
+     * Sanitize an optional archive pagination depth.
+     *
+     * @param mixed $value Raw nullable depth.
+     * @return int|null
+     */
+    private function sanitizePaginationDepth($value): ?int
+    {
+        if (!is_int($value) && !(is_string($value) && preg_match('/^\d+$/', $value) === 1)) {
+            return null;
+        }
+
+        $depth = (int) $value;
+        return $depth >= 1 && $depth <= 10 ? $depth : null;
     }
 
     /**

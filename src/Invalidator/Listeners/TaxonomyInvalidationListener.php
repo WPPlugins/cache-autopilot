@@ -261,6 +261,7 @@ final class TaxonomyInvalidationListener
         }
 
         $activeConfiguredPostTypes = [];
+        $archiveConfiguredPostTypes = [];
         $fullFlushConfiguredPostTypes = [];
         $immediateTargetPageIds = [];
         $tagsEnabledForAnyRelevantPostType = false;
@@ -294,6 +295,10 @@ final class TaxonomyInvalidationListener
             $propagation = $postTypeConfig['propagation'] ?? [];
             if (!($propagation['taxonomies_enabled'] ?? true)) {
                 continue;
+            }
+
+            if (!empty($postTypeConfig['taxonomy_archives_enabled'])) {
+                $archiveConfiguredPostTypes[] = (string) $configuredPostType;
             }
 
             $activeConfiguredPostTypes[] = (string) $configuredPostType;
@@ -336,12 +341,13 @@ final class TaxonomyInvalidationListener
         }
 
         $activeConfiguredPostTypes = array_values(array_unique(array_filter($activeConfiguredPostTypes)));
+        $archiveConfiguredPostTypes = array_values(array_unique(array_filter($archiveConfiguredPostTypes)));
         $immediateTargetPageIds = array_values(array_unique(array_filter(array_map('absint', $immediateTargetPageIds), static fn(int $id): bool => $id > 0)));
         if ($taxonomy === 'post_tag' && !$tagsEnabledForAnyRelevantPostType) {
             Debug::log('[ECI] taxonomy skipped: post_tag (tags_disabled)');
             return;
         }
-        if (empty($activeConfiguredPostTypes)) {
+        if (empty($activeConfiguredPostTypes) && empty($archiveConfiguredPostTypes)) {
             return;
         }
 
@@ -359,18 +365,19 @@ final class TaxonomyInvalidationListener
 
         $termArchiveOutcome = [
             'urls' => [],
+            'pagination_urls' => [],
             'has_selectors' => false,
             'intent' => SelectorResolver::INTENT_TARGETED,
             'targeted_empty' => false,
         ];
         $termArchiveEnabledForAnyPostType = false;
-        foreach ($activeConfiguredPostTypes as $configuredPostType) {
+        foreach ($archiveConfiguredPostTypes as $configuredPostType) {
             $postTypeConfig = $settingsRepository->getPostTypeConfig((string) $configuredPostType);
             if ($postTypeConfig === null || !($postTypeConfig['enabled'] ?? false)) {
                 continue;
             }
 
-            if (!empty($postTypeConfig['archives_enabled']) && !empty($postTypeConfig['taxonomy_archives_enabled'])) {
+            if (!empty($postTypeConfig['taxonomy_archives_enabled'])) {
                 $termArchiveEnabledForAnyPostType = true;
                 break;
             }
@@ -414,6 +421,12 @@ final class TaxonomyInvalidationListener
         $termArchiveTargetedSelectorPresent = $termArchiveHasSelectors
             && $termArchiveIntent === SelectorResolver::INTENT_TARGETED;
         $termArchiveUrls = is_array($termArchiveOutcome['urls'] ?? null) ? $termArchiveOutcome['urls'] : [];
+        $termPaginationUrls = is_array($termArchiveOutcome['pagination_urls'] ?? null)
+            ? $termArchiveOutcome['pagination_urls']
+            : [];
+        $termPaginationTargets = is_array($termArchiveOutcome['pagination_targets'] ?? null)
+            ? $termArchiveOutcome['pagination_targets']
+            : [];
         $termTrustedUrls = TrustDecider::trustedUrlsFromOriginUrls([
             TrustDecider::ORIGIN_EDITED_TERM_ARCHIVE => $reason === 'term_edited'
                 ? [(string) ($termArchiveOutcome['term_url'] ?? '')]
@@ -467,7 +480,9 @@ final class TaxonomyInvalidationListener
                 'trigger_language' => null,
                 'immediate_target_page_ids' => $immediateTargetPageIds,
                 'immediate_target_urls' => $termArchiveUrls,
-                'immediate_trusted_urls' => $termTrustedUrls,
+                'immediate_trusted_urls' => array_values(array_unique(array_merge($termTrustedUrls, $termPaginationUrls))),
+                'immediate_pagination_urls' => $termPaginationUrls,
+                'archive_pagination_targets' => $termPaginationTargets,
                 'correlation_id' => $correlationId,
             ]);
             AsyncInvalidationQueue::schedule((int) ($asyncDecision['delay_seconds'] ?? Config::DEFAULT_ASYNC_DELAY_SECONDS));
@@ -487,7 +502,7 @@ final class TaxonomyInvalidationListener
         }
 
         // phpcs:disable WordPress.DB.SlowDBQuery.slow_db_query_tax_query -- Event-driven taxonomy invalidation discovery is scoped to one term and watched post types, and returns IDs only.
-        $posts = get_posts([
+        $posts = $activeConfiguredPostTypes === [] ? [] : get_posts([
             'post_type' => array_values($watchedPostTypes),
             'tax_query' => [
                 [
@@ -531,7 +546,9 @@ final class TaxonomyInvalidationListener
                     $reason,
                     $taxonomy,
                     $termArchiveUrls,
-                    $termTrustedUrls
+                    $termTrustedUrls,
+                    $termPaginationUrls,
+                    $termPaginationTargets
                 );
                 $handled = $handled || $postHandled;
             }
@@ -563,6 +580,8 @@ final class TaxonomyInvalidationListener
                     'reason' => 'taxonomy_' . $reason,
                     'trigger_post_id' => 0,
                     'trigger_post_type' => '',
+                    'archive_pagination_targets' => $termPaginationTargets,
+                    'archive_pagination_urls' => $termPaginationUrls,
                 ]
             );
 
@@ -571,8 +590,15 @@ final class TaxonomyInvalidationListener
                 return;
             }
             $fanoutLanguages = TrustDecider::normalizeStringList((array) ($result['fanout_languages'] ?? []));
+            if (!empty($result['localized_pagination'])) {
+                $termPaginationUrls = TrustDecider::normalizeUrls((array) ($result['pagination_urls'] ?? []));
+            }
             $trustedUrls = TrustDecider::intersectWithUrls(
-                FanoutPolicy::expandUrls($termTrustedUrls, $resolver, $fanoutLanguages),
+                FanoutPolicy::expandUrls(array_merge($termTrustedUrls, $termPaginationUrls), $resolver, $fanoutLanguages),
+                $emittedUrls
+            );
+            $purgedPaginationUrls = TrustDecider::intersectWithUrls(
+                FanoutPolicy::expandUrls($termPaginationUrls, $resolver, $fanoutLanguages),
                 $emittedUrls
             );
             Debug::verbose('[ECI] untrusted origin', [
@@ -598,6 +624,10 @@ final class TaxonomyInvalidationListener
                 'fanout_languages' => $fanoutLanguages,
                 'synchronous_targeted_resolution' => true,
                 'trusted_urls' => $emissionPayload['trusted_urls'],
+                'pagination_urls' => $purgedPaginationUrls,
+                'pagination_context' => !empty($result['localized_pagination'])
+                    ? (array) ($result['pagination_context'] ?? [])
+                    : \Ekesto\CacheInvalidator\Resolvers\ArchivePaginationUrlGenerator::getGeneratedContext($purgedPaginationUrls),
             ]);
 
             return;
@@ -612,6 +642,8 @@ final class TaxonomyInvalidationListener
      * @param string   $taxonomy
      * @param string[] $termArchiveUrls Edited term archive targets to retain.
      * @param string[] $termTrustedUrls Native edited term URLs eligible for trust.
+     * @param string[] $termPaginationUrls Generated pagination targets to retain.
+     * @param array<int,array<string,mixed>> $termPaginationTargets Canonical pagination targets.
      * @return bool Whether targeted emission or global invalidation handled the change.
      */
     private static function invalidateForTaxonomyChange(
@@ -619,7 +651,9 @@ final class TaxonomyInvalidationListener
         string $reason,
         string $taxonomy,
         array $termArchiveUrls = [],
-        array $termTrustedUrls = []
+        array $termTrustedUrls = [],
+        array $termPaginationUrls = [],
+        array $termPaginationTargets = []
     ): bool {
         $adapter = AdapterManager::getActiveAdapter();
         if ($adapter === null) {
@@ -733,17 +767,34 @@ final class TaxonomyInvalidationListener
             'targeted_empty' => false,
         ];
         $triggerPostTypeConfig = $settingsRepository->getPostTypeConfig($postType);
-        $archiveExpansionEnabled =
+        $postTypeArchiveExpansionEnabled =
             $triggerPostTypeConfig !== null
             && ($triggerPostTypeConfig['enabled'] ?? false)
             && !empty($triggerPostTypeConfig['archives_enabled']);
+        $taxonomyArchiveExpansionEnabled =
+            $triggerPostTypeConfig !== null
+            && ($triggerPostTypeConfig['enabled'] ?? false)
+            && !empty($triggerPostTypeConfig['taxonomy_archives_enabled']);
 
-        if ($archiveExpansionEnabled) {
+        if ($postTypeArchiveExpansionEnabled || $taxonomyArchiveExpansionEnabled) {
             $archiveSelectorOutcome = ArchiveResolver::resolveForPostOutcome(
-                $post,
-                !empty($triggerPostTypeConfig['taxonomy_archives_enabled'])
+                post: $post,
+                includeTaxonomyArchives: $taxonomyArchiveExpansionEnabled,
+                includePostTypeArchive: $postTypeArchiveExpansionEnabled
             );
             $archiveUrls = is_array($archiveSelectorOutcome['urls'] ?? null) ? $archiveSelectorOutcome['urls'] : [];
+            $termPaginationUrls = array_merge(
+                $termPaginationUrls,
+                is_array($archiveSelectorOutcome['pagination_urls'] ?? null)
+                    ? $archiveSelectorOutcome['pagination_urls']
+                    : []
+            );
+            $termPaginationTargets = array_merge(
+                $termPaginationTargets,
+                is_array($archiveSelectorOutcome['pagination_targets'] ?? null)
+                    ? $archiveSelectorOutcome['pagination_targets']
+                    : []
+            );
         }
 
         $archiveHasSelectors = !empty($archiveSelectorOutcome['has_selectors']);
@@ -812,6 +863,8 @@ final class TaxonomyInvalidationListener
                 'reason' => 'taxonomy_' . $reason,
                 'trigger_post_id' => (int) $post->ID,
                 'trigger_post_type' => $postType,
+                'archive_pagination_targets' => $termPaginationTargets,
+                'archive_pagination_urls' => $termPaginationUrls,
             ]
         );
         $purgedUrls = $result['emitted_urls'] ?? [];
@@ -819,6 +872,9 @@ final class TaxonomyInvalidationListener
             return false;
         }
         $fanoutLanguages = TrustDecider::normalizeStringList((array) ($result['fanout_languages'] ?? []));
+        if (!empty($result['localized_pagination'])) {
+            $termPaginationUrls = TrustDecider::normalizeUrls((array) ($result['pagination_urls'] ?? []));
+        }
         $trustedUrls = TrustDecider::trustedUrlsFromOriginUrls([
             TrustDecider::ORIGIN_SELECTED => TrustDecider::resolveTrustedUrlsForSelectedPostIds(
                 $selectedTargetPostIds,
@@ -830,8 +886,17 @@ final class TaxonomyInvalidationListener
                 $resolver,
                 $fanoutLanguages
             ),
+            TrustDecider::ORIGIN_ARCHIVE_PAGINATION => FanoutPolicy::expandUrls(
+                $termPaginationUrls,
+                $resolver,
+                $fanoutLanguages
+            ),
         ]);
         $trustedUrls = TrustDecider::intersectWithUrls($trustedUrls, $purgedUrls);
+        $purgedPaginationUrls = TrustDecider::intersectWithUrls(
+            FanoutPolicy::expandUrls($termPaginationUrls, $resolver, $fanoutLanguages),
+            $purgedUrls
+        );
         Debug::verbose('[ECI] trust classification', [
             'trusted' => count($trustedUrls),
             'origin' => $termTrustedUrls === [] ? 'selected' : 'selected,edited_term_archive',
@@ -854,6 +919,10 @@ final class TaxonomyInvalidationListener
             'fanout_languages' => $fanoutLanguages,
             'synchronous_targeted_resolution' => true,
             'trusted_urls' => $trustedUrls,
+            'pagination_urls' => $purgedPaginationUrls,
+            'pagination_context' => !empty($result['localized_pagination'])
+                ? (array) ($result['pagination_context'] ?? [])
+                : \Ekesto\CacheInvalidator\Resolvers\ArchivePaginationUrlGenerator::getGeneratedContext($purgedPaginationUrls),
         ];
         $emissionPayload = EmissionBuilder::build((array) ($context['trusted_urls'] ?? []), $purgedUrls);
         $context['trusted_urls'] = $emissionPayload['trusted_urls'];

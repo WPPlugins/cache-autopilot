@@ -8,3 +8,12 @@
         }
     }
 }
+
+.ekesto-number-control {
+    .components-input-control__container {
+        max-width: 73px;
+        @media screen and (min-width:$breakpoint-mobile) {
+            max-width: 66px;
+        }
+    }
+}

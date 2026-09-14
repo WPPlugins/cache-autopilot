@@ -8,7 +8,7 @@
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  * Author: ekesto
  * Author URI: https://ekesto.com
- * Version: 1.4.0
+ * Version: 1.5.0
  * Text Domain: cache-autopilot
  * Domain Path: /languages
  */

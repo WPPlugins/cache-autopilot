@@ -190,6 +190,12 @@ final class Triggers
         $trustedUrls = $canonicalizeUnique(
             is_array($context['trusted_urls'] ?? null) ? $context['trusted_urls'] : []
         );
+        $paginationUrls = $canonicalizeUnique(
+            is_array($context['pagination_urls'] ?? null) ? $context['pagination_urls'] : []
+        );
+        $rawPaginationContext = is_array($context['pagination_context'] ?? null)
+            ? $context['pagination_context']
+            : [];
 
         $allSet = array_fill_keys($allUrls, true);
 
@@ -218,6 +224,8 @@ final class Triggers
             'cache_adapter_single_target',
         ], true);
         $trustedSet = [];
+        $paginationSet = [];
+        $paginationContext = [];
         if ($sourceVerified) {
             foreach ($trustedUrls as $trustedUrl) {
                 if (!isset($allSet[$trustedUrl])) {
@@ -225,6 +233,31 @@ final class Triggers
                 }
 
                 $trustedSet[$trustedUrl] = true;
+            }
+
+            foreach ($paginationUrls as $paginationUrl) {
+                if (isset($allSet[$paginationUrl])) {
+                    $paginationSet[$paginationUrl] = true;
+                    $trustedSet[$paginationUrl] = true;
+                }
+            }
+
+            foreach ($rawPaginationContext as $rawPaginationUrl => $identity) {
+                if (!is_array($identity)) {
+                    continue;
+                }
+
+                $paginationUrl = Sitemap::canonicalizeUrl((string) $rawPaginationUrl);
+                $archiveUrl = Sitemap::canonicalizeUrl((string) ($identity['archive_url'] ?? ''));
+                $page = absint($identity['page'] ?? 0);
+                if ($paginationUrl === '' || $archiveUrl === '' || $page < 2 || !isset($paginationSet[$paginationUrl])) {
+                    continue;
+                }
+
+                $paginationContext[$paginationUrl] = [
+                    'archive_url' => $archiveUrl,
+                    'page' => $page,
+                ];
             }
 
             if ($trustedSource === 'cache_adapter_single_target') {
@@ -346,6 +379,8 @@ final class Triggers
             : $ordered;
         $accepted = [];
         $acceptedTrusted = [];
+        $acceptedPagination = [];
+        $acceptedPaginationContext = [];
 
         foreach ($iterateUrls as $canon) {
             if ($deletedSelfUrl !== '' && $canon === $deletedSelfUrl) {
@@ -405,6 +440,20 @@ final class Triggers
             if ($isTrusted) {
                 $acceptedTrusted[] = $canon;
             }
+            if (isset($paginationSet[$canon])) {
+                $acceptedPagination[] = $canon;
+                if (isset($paginationContext[$canon])) {
+                    $acceptedPaginationContext[$canon] = $paginationContext[$canon];
+                }
+            }
+        }
+
+        if (!Queue::isPreparingFullState($queueState) && !Queue::isRunningFullState($queueState)) {
+            $paginationLookup = array_fill_keys($acceptedPagination, true);
+            $accepted = array_values(array_merge(
+                array_filter($accepted, static fn(string $url): bool => !isset($paginationLookup[$url])),
+                $acceptedPagination
+            ));
         }
 
         if ($contextTriggerEvent === 'deleted') {
@@ -440,7 +489,14 @@ final class Triggers
             }
         }
 
-        Queue::enqueueBatch($accepted, 'cache_invalidation', $triggerMeta, $acceptedTrusted);
+        Queue::enqueueBatch(
+            $accepted,
+            'cache_invalidation',
+            $triggerMeta,
+            $acceptedTrusted,
+            $acceptedPagination,
+            $acceptedPaginationContext
+        );
 
         if ($shouldLogTriggerTrace) {
             if (array_sum($skipCounts) > 0) {

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Ekesto\CacheInvalidator\Async;
 
 use Ekesto\CacheInvalidator\InvalidatorRuntime;
+use Ekesto\CacheInvalidator\Resolvers\ArchivePaginationUrlGenerator;
 use Ekesto\CacheInvalidator\Support\Debug;
 
 /**
@@ -34,6 +35,8 @@ final class AsyncInvalidationQueue
      * - immediate_target_page_ids (int[]): immediate configured target page IDs
      * - immediate_target_urls (string[]): immediate URL targets (e.g. archives)
      * - immediate_trusted_urls (string[]): trusted immediate URL targets
+     * - immediate_pagination_urls (string[]): generated archive pagination targets
+     * - archive_pagination_targets (array[]): canonical archive identities for deferred multilingual pagination
      * - trigger_language (string|null)
      *
      * @param array<string,mixed> $job
@@ -41,6 +44,15 @@ final class AsyncInvalidationQueue
      */
     public static function enqueue(array $job): void
     {
+        $paginationUrls = is_array($job['immediate_pagination_urls'] ?? null)
+            ? $job['immediate_pagination_urls']
+            : [];
+        $providedPaginationContext = is_array($job['immediate_pagination_context'] ?? null)
+            ? $job['immediate_pagination_context']
+            : [];
+        $job['immediate_pagination_context'] = $providedPaginationContext
+            + ArchivePaginationUrlGenerator::getGeneratedContext($paginationUrls);
+
         Debug::log('async_enqueue_called', [
             'job' => $job,
             'scheduling_decision' => self::getSchedulingDecision(),
@@ -74,6 +86,34 @@ final class AsyncInvalidationQueue
                 is_array($job['immediate_trusted_urls'] ?? null) ? $job['immediate_trusted_urls'] : []
             )));
             $queue['items'][$dedupeKey]['immediate_trusted_urls'] = $mergedTrustedUrls;
+
+            $mergedPaginationUrls = array_values(array_unique(array_merge(
+                is_array($existing['immediate_pagination_urls'] ?? null) ? $existing['immediate_pagination_urls'] : [],
+                is_array($job['immediate_pagination_urls'] ?? null) ? $job['immediate_pagination_urls'] : []
+            )));
+            $normalUrls = array_merge(
+                array_diff(
+                    is_array($existing['immediate_target_urls'] ?? null) ? $existing['immediate_target_urls'] : [],
+                    is_array($existing['immediate_pagination_urls'] ?? null) ? $existing['immediate_pagination_urls'] : []
+                ),
+                array_diff(
+                    is_array($job['immediate_target_urls'] ?? null) ? $job['immediate_target_urls'] : [],
+                    is_array($job['immediate_pagination_urls'] ?? null) ? $job['immediate_pagination_urls'] : []
+                )
+            );
+            $queue['items'][$dedupeKey]['immediate_pagination_urls'] = array_values(array_diff($mergedPaginationUrls, $normalUrls));
+            $paginationLookup = array_fill_keys($queue['items'][$dedupeKey]['immediate_pagination_urls'], true);
+            $existingPaginationContext = is_array($existing['immediate_pagination_context'] ?? null)
+                ? $existing['immediate_pagination_context']
+                : [];
+            $queue['items'][$dedupeKey]['immediate_pagination_context'] = array_intersect_key(
+                $existingPaginationContext + $job['immediate_pagination_context'],
+                $paginationLookup
+            );
+            $queue['items'][$dedupeKey]['archive_pagination_targets'] = array_values(array_unique(array_merge(
+                is_array($existing['archive_pagination_targets'] ?? null) ? $existing['archive_pagination_targets'] : [],
+                is_array($job['archive_pagination_targets'] ?? null) ? $job['archive_pagination_targets'] : []
+            ), SORT_REGULAR));
         } else {
             $job['created_at'] = time();
             $queue['items'][$dedupeKey] = $job;

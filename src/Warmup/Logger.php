@@ -944,6 +944,78 @@ final class Logger
     }
 
     /**
+     * Remove queued-only detail rows for pagination URLs pruned before execution.
+     *
+     * @param string $runId Run identifier.
+     * @param array<int,string> $urls Pruned pagination URLs.
+     * @return void
+     */
+    public static function removeQueuedDetailsForUrls(string $runId, array $urls): void
+    {
+        $runId = trim($runId);
+        $urlSet = array_fill_keys(array_values(array_filter(array_map('strval', $urls))), true);
+        if ($runId === '' || $urlSet === []) {
+            return;
+        }
+
+        global $wpdb;
+
+        $table = self::getTableName();
+        if ($table === '') {
+            return;
+        }
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Operational event-log read from the plugin-owned warmup log table.
+        $existingJson = $wpdb->get_var(
+            $wpdb->prepare('SELECT details FROM %i WHERE run_id = %s LIMIT 1', $table, $runId)
+        );
+        if (!is_string($existingJson) || $existingJson === '') {
+            return;
+        }
+
+        $details = json_decode($existingJson, true);
+        if (!is_array($details) || !isset($details['events']) || !is_array($details['events'])) {
+            return;
+        }
+
+        $filteredEvents = array_values(array_filter(
+            $details['events'],
+            static function ($event) use ($urlSet): bool {
+                if (!is_array($event)) {
+                    return true;
+                }
+
+                $url = trim((string) ($event['url'] ?? ''));
+                $result = sanitize_key((string) ($event['result'] ?? ''));
+                return !isset($urlSet[$url]) || !str_starts_with($result, 'queued');
+            }
+        ));
+        if ($filteredEvents === $details['events']) {
+            return;
+        }
+
+        $details['events'] = $filteredEvents;
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Operational event-log write to the plugin-owned warmup log table.
+        $updated = $wpdb->update(
+            $table,
+            [
+                'updated_at' => gmdate('Y-m-d H:i:s'),
+                'details' => wp_json_encode($details),
+            ],
+            ['run_id' => $runId],
+            ['%s', '%s'],
+            ['%s']
+        );
+
+        if ($updated === false) {
+            Debug::error('Logger::removeQueuedDetailsForUrls failed', [
+                'run_id' => $runId,
+                'error' => (string) $wpdb->last_error,
+            ]);
+        }
+    }
+
+    /**
      * Normalize event result values into stable UI-friendly keys.
      *
      * @param array<string,mixed> $detail Raw event detail payload.
