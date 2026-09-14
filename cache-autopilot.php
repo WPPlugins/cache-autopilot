@@ -8,7 +8,7 @@
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  * Author: ekesto
  * Author URI: https://ekesto.com
- * Version: 1.5.0
+ * Version: 1.5.1
  * Text Domain: cache-autopilot
  * Domain Path: /languages
  */
@@ -51,6 +51,12 @@ if (!is_file($ekesto_ca_composer_autoload)) {
 }
 
 require_once $ekesto_ca_composer_autoload;
+
+// Normalize Git Updater's Cache Autopilot PRO banner URLs after it builds the
+// plugin-information response. A stripped Lite build has no Pro class to boot.
+if (class_exists(\Ekesto\CacheInvalidator\Pro\Presentation\GitUpdaterPluginDetails::class, true)) {
+    \Ekesto\CacheInvalidator\Pro\Presentation\GitUpdaterPluginDetails::registerHooks();
+}
 
 if (!class_exists(\Ekesto\CacheAutopilot\Bootstrap::class, true)) {
     // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Early bootstrap failure before the project logger is guaranteed available.

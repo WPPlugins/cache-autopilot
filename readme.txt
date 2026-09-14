@@ -4,7 +4,7 @@ Tags: cache, cache purge, preload, cache clearing, performance
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.5.0
+Stable tag: 1.5.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -219,6 +219,12 @@ Yes. Free includes filters for post changes, options, widgets/sidebars, metadata
 == Changelog ==
 
 Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.
+
+= 1.5.1 =
+
+*Release Date: 14th September 2026*
+
+* [PRO] Fix: Corrected changelog and banner presentation in native “View details” for Freemius and Git Updater distributions.
 
 = 1.5.0 =
 
