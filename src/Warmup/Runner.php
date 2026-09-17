@@ -218,6 +218,7 @@ final class Runner
      * - Auto mode: telemetry/bootstrap pages constrained by dynamic runtime cap
      * - Manual mode: saved pages_per_batch treated as an upper bound and constrained
      *   by telemetry (when sufficient) and dynamic runtime cap
+     * - max_urls_per_run is an additional ceiling for this cron execution only
      *
      * @return array{
      *     pacing_mode:string,
@@ -242,6 +243,12 @@ final class Runner
         }
 
         $dynamicSystemCap = self::getDynamicBatchSystemCap();
+        $executionUrlLimit = Repository::getInt(
+            'advanced.max_urls_per_run',
+            Settings::DEFAULT_MAX_URLS_PER_RUN
+        );
+        $executionUrlLimit = max(1, $executionUrlLimit);
+        $executionBatchCap = min($dynamicSystemCap, $executionUrlLimit);
 
         $maxExecTime = (int) ini_get('max_execution_time');
         if ($maxExecTime <= 0) {
@@ -263,20 +270,20 @@ final class Runner
             if ($telemetryIsSufficient) {
                 $p90 = TuningStats::getP90Ms() ?? 500;
                 $telemetryPages = self::computeTelemetryPageCeiling($safeBatchSeconds, $p90);
-                $effectivePagesPerBatch = min($telemetryPages, $dynamicSystemCap);
+                $effectivePagesPerBatch = min($telemetryPages, $executionBatchCap);
                 $basis = 'telemetry';
             } else {
                 $effectiveMaxBatchSeconds = min($safeBatchSeconds, 30);
-                $effectivePagesPerBatch = min(10, $dynamicSystemCap);
+                $effectivePagesPerBatch = min(10, $executionBatchCap);
                 $basis = 'bootstrap';
             }
         } elseif ($telemetryIsSufficient) {
             $p90 = TuningStats::getP90Ms() ?? 500;
             $telemetryPages = self::computeTelemetryPageCeiling($safeBatchSeconds, $p90);
-            $effectivePagesPerBatch = min($configuredPagesPerBatch, $telemetryPages, $dynamicSystemCap);
+            $effectivePagesPerBatch = min($configuredPagesPerBatch, $telemetryPages, $executionBatchCap);
             $basis = 'telemetry';
         } else {
-            $effectivePagesPerBatch = min($configuredPagesPerBatch, $dynamicSystemCap);
+            $effectivePagesPerBatch = min($configuredPagesPerBatch, $executionBatchCap);
             $basis = 'manual_no_telemetry';
         }
 
@@ -409,18 +416,13 @@ final class Runner
             'planned_url_count' => count($mergedPlan['planned_urls']),
         ]);
 
-        $maxUrls = max(
-            1,
-            isset($intentInputs['max_urls_per_run']) ? (int) $intentInputs['max_urls_per_run'] : Settings::DEFAULT_MAX_URLS_PER_RUN
-        );
-        $cappedPlan = self::applyPreparedCap(
+        $preparedUrls = self::mergePreparedQueue(
             $mergedPlan['pending_urls'],
-            $mergedPlan['planned_urls'],
-            $maxUrls
+            $mergedPlan['planned_urls']
         );
 
         $dateArchiveTrustedUrls = array_fill_keys(
-            array_values(array_intersect($plan['date_archive_urls'], $cappedPlan['urls'])),
+            array_values(array_intersect($plan['date_archive_urls'], $preparedUrls)),
             true
         );
         $pendingUrlSet = array_fill_keys($mergedPlan['pending_urls'], true);
@@ -429,23 +431,19 @@ final class Runner
             : [];
         $pendingNormalSet = array_diff_key($pendingUrlSet, $existingPaginationSet);
         $paginationUrls = array_values(array_filter(
-            array_values(array_intersect($plan['pagination_urls'], $cappedPlan['urls'])),
+            array_values(array_intersect($plan['pagination_urls'], $preparedUrls)),
             static fn(string $url): bool => !isset($pendingNormalSet[$url])
         ));
         $paginationSet = array_fill_keys($paginationUrls, true);
         $existingPaginationContext = isset($freshState['pagination_context']) && is_array($freshState['pagination_context'])
             ? $freshState['pagination_context']
             : [];
-        $droppedDateArchiveCount = max(
-            0,
-            count($plan['date_archive_urls']) - count($dateArchiveTrustedUrls)
-        );
         $existingTrustedSet = isset($freshState['trusted_set']) && is_array($freshState['trusted_set'])
             ? $freshState['trusted_set']
             : [];
 
-        $freshState['urls'] = $cappedPlan['urls'];
-        $freshState['total_urls'] = count($cappedPlan['urls']);
+        $freshState['urls'] = $preparedUrls;
+        $freshState['total_urls'] = count($preparedUrls);
         $freshState['cursor'] = 0;
         $freshState['status'] = 'running';
         $freshState['pending_priority_urls'] = [];
@@ -454,7 +452,7 @@ final class Runner
         $freshState['trusted_set'] += $paginationSet;
         $freshState['pagination_set'] = array_intersect_key(
             array_diff_key($existingPaginationSet + $paginationSet, $pendingNormalSet),
-            array_fill_keys($cappedPlan['urls'], true)
+            array_fill_keys($preparedUrls, true)
         );
         $freshState['pagination_context'] = array_intersect_key(
             $existingPaginationContext + $plan['pagination_context'],
@@ -472,15 +470,19 @@ final class Runner
 
         Debug::log('PREPARE_COMMIT', [
             'run_id' => $runId,
-            'url_count' => count($cappedPlan['urls']),
+            'url_count' => count($preparedUrls),
             'source' => $plan['prepare_source'],
         ]);
         Debug::log('prepare_phase_completed', [
             'run_id' => $runId,
-            'url_count' => count($cappedPlan['urls']),
+            'url_count' => count($preparedUrls),
         ]);
 
-        Queue::drainPreparingBufferIntoRunningQueue($runId, $maxUrls, $mergedPlan['buffer_count']);
+        Queue::drainPreparingBufferIntoRunningQueue(
+            $runId,
+            PHP_INT_MAX,
+            $mergedPlan['buffer_count']
+        );
         if (!Queue::isCurrentRun($runId)) {
             return Queue::get();
         }
@@ -502,13 +504,16 @@ final class Runner
         Logger::transitionPreparingToRunning($runId, $materializedTotal, [
             'source' => $plan['prepare_source'],
             'prepare_source' => $plan['prepare_source'],
-            'capped' => $cappedPlan['capped'],
-            'max_urls_per_run' => $maxUrls,
+            'capped' => false,
+            'max_urls_per_run' => max(
+                1,
+                Repository::getInt('advanced.max_urls_per_run', Settings::DEFAULT_MAX_URLS_PER_RUN)
+            ),
             'prepare' => [
                 'plan_version' => sanitize_text_field((string) ($intentInputs['plan_version'] ?? '')),
                 'buffer_count' => $mergedPlan['buffer_count'],
-                'dropped_sitemap_urls' => max(0, $cappedPlan['dropped_count'] - $droppedDateArchiveCount),
-                'dropped_date_archive_urls' => $droppedDateArchiveCount,
+                'dropped_sitemap_urls' => 0,
+                'dropped_date_archive_urls' => 0,
                 'resolved_sitemap_count' => $plan['resolved_sitemap_count'],
                 'date_archive_count' => count($dateArchiveTrustedUrls),
                 'prepared_at' => gmdate('c'),
@@ -1073,9 +1078,14 @@ final class Runner
         $dateArchiveUrls = [];
         $paginationUrls = [];
         $paginationContext = [];
+        $sitemapProvenance = [];
 
         if ($sitemaps !== []) {
-            $resolvedSitemapUrls = self::finalizePreparedUrls(Sitemap::resolveUrls($sitemaps), $intentInputs);
+            $resolvedSitemapUrls = self::finalizePreparedUrls(
+                Sitemap::resolveUrls($sitemaps, $sitemapProvenance),
+                $intentInputs,
+                $sitemapProvenance
+            );
         }
 
         Queue::touchPreparingActivity($runId, $intentSignature);
@@ -1116,7 +1126,8 @@ final class Runner
             if ($dateArchiveUrls !== []) {
                 $preparedUrls = self::finalizePreparedUrls(
                     array_merge($preparedUrls, $dateArchiveUrls),
-                    $intentInputs
+                    $intentInputs,
+                    $sitemapProvenance
                 );
                 $dateArchiveUrls = array_values(array_intersect($dateArchiveUrls, $preparedUrls));
             }
@@ -1193,9 +1204,10 @@ final class Runner
      *
      * @param array<int,string> $urls Raw URLs from sitemap or fallback.
      * @param array<string,mixed> $intentInputs Captured intent snapshot.
+     * @param array<string,array<int,string>> $provenance Canonical URL to source-document map.
      * @return array<int,string> Prepared URLs ready for pending merge.
      */
-    private static function finalizePreparedUrls(array $urls, array $intentInputs): array
+    private static function finalizePreparedUrls(array $urls, array $intentInputs, array $provenance = []): array
     {
         $normalized = [];
         $seen = [];
@@ -1214,7 +1226,7 @@ final class Runner
             return [];
         }
 
-        $normalized = PriorityFilter::applyPrioritiesFromSnapshot($normalized, $intentInputs);
+        $normalized = PriorityFilter::applyPrioritiesFromSnapshot($normalized, $intentInputs, $provenance);
 
         $manualExclusions = Repository::normalizeManualExclusions($intentInputs['manual_exclusions'] ?? []);
         if ($manualExclusions !== []) {
@@ -1312,27 +1324,15 @@ final class Runner
     }
 
     /**
-     * Apply the max_urls_per_run cap to the sitemap-derived tail only.
-     *
-     * Pending invalidation URLs are always preserved, even when they alone exceed the
-     * nominal run cap.
+     * Merge pending invalidation URLs ahead of the complete prepared full-run plan.
      *
      * @param array<int,string> $pendingUrls Pending invalidation URLs (already deduped).
      * @param array<int,string> $plannedUrls Prepared sitemap/fallback tail (already deduped against pending).
-     * @param int $maxUrls Configured max URLs per run from the intent snapshot.
-     * @return array{urls:array<int,string>,capped:bool,dropped_count:int}
+     * @return array<int,string> Complete prepared queue.
      */
-    private static function applyPreparedCap(array $pendingUrls, array $plannedUrls, int $maxUrls): array
+    private static function mergePreparedQueue(array $pendingUrls, array $plannedUrls): array
     {
-        $maxUrls = max(1, $maxUrls);
-        $remainingCap = max(0, $maxUrls - count($pendingUrls));
-        $keptPlannedUrls = $remainingCap > 0 ? array_slice($plannedUrls, 0, $remainingCap) : [];
-
-        return [
-            'urls' => array_values(array_merge($pendingUrls, $keptPlannedUrls)),
-            'capped' => count($plannedUrls) > count($keptPlannedUrls),
-            'dropped_count' => max(0, count($plannedUrls) - count($keptPlannedUrls)),
-        ];
+        return array_values(array_merge($pendingUrls, $plannedUrls));
     }
 
     /**

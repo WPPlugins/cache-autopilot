@@ -3,12 +3,13 @@ declare(strict_types=1);
 
 namespace Ekesto\CacheWarmup\Multilingual\Adapters;
 
+use Ekesto\CacheWarmup\Multilingual\DirectUrlLanguageAdapterInterface;
 use Ekesto\CacheWarmup\Multilingual\LanguageAdapterInterface;
 
 /**
  * TranslatePress language adapter for URL-model multilingual resolution.
  */
-final class TranslatePressAdapter implements LanguageAdapterInterface
+final class TranslatePressAdapter implements LanguageAdapterInterface, DirectUrlLanguageAdapterInterface
 {
     /**
      * Detect whether TranslatePress integrations are available.

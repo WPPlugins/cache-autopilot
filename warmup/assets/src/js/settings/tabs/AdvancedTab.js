@@ -498,23 +498,6 @@ export default function AdvancedTab({ options, setOptions, onResetTuningSuccess,
                     min={5}
                     max={1440}
                 />
-
-                <NextNumberControl
-                    label={__("Max queued URLs per run", "cache-autopilot")}
-                    help={__(
-                        "Maximum URLs per warmup run.",
-                        "cache-autopilot",
-                    )}
-                    value={advanced.max_urls_per_run ?? ""}
-                    placeholder={String(
-                        advancedDefaults.max_urls_per_run ?? "",
-                    )}
-                    onChange={(value) =>
-                        updateAdvanced("max_urls_per_run", toIntOrNull(value))
-                    }
-                    min={100}
-                    max={100000}
-                />
             </CustomSection>
         </>
     );

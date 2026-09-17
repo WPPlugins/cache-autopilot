@@ -4,7 +4,7 @@ Tags: cache, cache purge, preload, cache clearing, performance
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.5.1
+Stable tag: 1.5.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -219,6 +219,13 @@ Yes. Free includes filters for post changes, options, widgets/sidebars, metadata
 == Changelog ==
 
 Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.
+
+= 1.5.2 =
+
+*Release Date: 17th September 2026*
+
+* Enhancement: Removed the 5,000-URL limit from sitemap-based full warmups, allowing large sitemaps to be processed completely.
+* Performance: Reduced sitemap membership storage and significantly improved sitemap and warmup priority processing on large sites.
 
 = 1.5.1 =
 

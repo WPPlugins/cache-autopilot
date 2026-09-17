@@ -1,6 +1,6 @@
 {
     "name": "ekesto-cache-warmup",
-    "version": "1.5.1",
+    "version": "1.5.2",
     "private": true,
     "description": "Build and release tooling for the Cache Warmup WordPress plugin.",
     "scripts": {

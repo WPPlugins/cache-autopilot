@@ -42,6 +42,9 @@ export default function PrioritiesTab({
         : true;
     const statusMessage = sitemapStatus?.status_message || "";
     const generatedAt = sitemapStatus?.generated_at || null;
+    const sitemapUrlCount = Number.isInteger(sitemapStatus?.sitemap_url_count)
+        ? Math.max(0, sitemapStatus.sitemap_url_count)
+        : null;
     const lastError = refreshError || sitemapStatus?.last_error || null;
 
     const handleRefreshSitemap = async () => {
@@ -241,6 +244,15 @@ export default function PrioritiesTab({
                         )}
                         {hasDetectedPostTypes && isOutdatedStatus && (
                             <p className='ecw-helper-text'>{statusMessage}</p>
+                        )}
+                        {hasSnapshot && sitemapUrlCount !== null && (
+                            <p className='ecw-helper-text'>
+                                {/* translators: %s: number of unique usable sitemap URLs. */}
+                                {sprintf(
+                                    __("Sitemap URLs: %s", "cache-autopilot"),
+                                    sitemapUrlCount.toLocaleString(),
+                                )}
+                            </p>
                         )}
                         {hasDetectedPostTypes && formattedGeneratedAt && (
                             <p className='ecw-helper-text'>

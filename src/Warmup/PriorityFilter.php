@@ -7,6 +7,8 @@ use Ekesto\CacheWarmup\Debug;
 use Ekesto\CacheWarmup\Multilingual\AdapterFactory;
 use Ekesto\CacheWarmup\Multilingual\LanguageAdapterInterface;
 use Ekesto\CacheWarmup\Settings\Repository;
+use Ekesto\CacheWarmup\Settings\SitemapSnapshotService;
+use Ekesto\CacheWarmup\SitemapClassification\DocumentClassifierInterface;
 
 /**
  * Priority-based URL reordering for cache warmup.
@@ -25,9 +27,10 @@ final class PriorityFilter
      * Apply priority reordering to a flat array of URLs.
      *
      * @param array<int,string> $urls Flat array of URLs from sitemap
+     * @param array<string,array<int,string>> $provenance Canonical URL to source-document map.
      * @return array<int,string> Reordered flat array of URLs
      */
-    public static function applyPriorities(array $urls): array
+    public static function applyPriorities(array $urls, array $provenance = []): array
     {
         $postTypeOrder = Repository::normalizePostTypeOrderArray(Repository::get('priorities.post_type_order'));
         $priorityPages = Repository::normalizePriorityPageIdsArray(Repository::get('priorities.priority_pages'));
@@ -41,6 +44,7 @@ final class PriorityFilter
             $postTypeOrder,
             $languageAdapter,
             $defaultLanguage,
+            $provenance,
             'PriorityFilter::applyPriorities'
         );
     }
@@ -53,9 +57,10 @@ final class PriorityFilter
      *
      * @param array<int,string> $urls Flat array of URLs from sitemap or fallback.
      * @param array<string,mixed> $snapshot Captured intent input snapshot.
+     * @param array<string,array<int,string>> $provenance Canonical URL to source-document map.
      * @return array<int,string> Reordered flat array of URLs.
      */
-    public static function applyPrioritiesFromSnapshot(array $urls, array $snapshot): array
+    public static function applyPrioritiesFromSnapshot(array $urls, array $snapshot, array $provenance = []): array
     {
         $postTypeOrder = Repository::normalizePostTypeOrderArray($snapshot['priority_post_type_order'] ?? []);
         $priorityPages = Repository::normalizePriorityPageIdsArray($snapshot['priority_page_ids'] ?? []);
@@ -74,6 +79,7 @@ final class PriorityFilter
             $postTypeOrder,
             $languageAdapter,
             $defaultLanguage,
+            $provenance,
             'PriorityFilter::applyPrioritiesFromSnapshot'
         );
     }
@@ -86,6 +92,7 @@ final class PriorityFilter
      * @param array<int,string> $postTypeOrder
      * @param LanguageAdapterInterface|null $languageAdapter
      * @param string $defaultLanguage
+     * @param array<string,array<int,string>> $provenance
      * @param string $debugContext
      * @return array<int,string>
      */
@@ -95,6 +102,7 @@ final class PriorityFilter
         array $postTypeOrder,
         ?LanguageAdapterInterface $languageAdapter,
         string $defaultLanguage,
+        array $provenance,
         string $debugContext
     ): array {
         $hasPriorityConfig = !empty($postTypeOrder) || !empty($priorityPages);
@@ -104,7 +112,7 @@ final class PriorityFilter
             return $urls;
         }
 
-        $classified = self::classifyUrls($urls, $priorityPages, $postTypeOrder);
+        $classified = self::classifyUrls($urls, $priorityPages, $postTypeOrder, $provenance);
 
         if ($hasLanguageOrdering) {
             $urlLanguageCache = [];
@@ -167,11 +175,16 @@ final class PriorityFilter
      * @param array<int,string> $urls
      * @param array<int,int> $priorityPageIds
      * @param array<int,string> $postTypeOrder
+     * @param array<string,array<int,string>> $provenance
      * @return array<string,mixed>
      */
-    private static function classifyUrls(array $urls, array $priorityPageIds, array $postTypeOrder): array
-    {
-        $priority = [];
+    private static function classifyUrls(
+        array $urls,
+        array $priorityPageIds,
+        array $postTypeOrder,
+        array $provenance = []
+    ): array {
+        $priorityByPosition = [];
         $byType = [];
         $other = [];
         $sampleLimit = self::DEBUG_SAMPLE_LIMIT;
@@ -180,11 +193,52 @@ final class PriorityFilter
         $excludedResolvedUrlsSample = [];
         $excludedResolvedUrlsCount = 0;
         $excludedResolvedTypeCounts = [];
+        $documentClassifications = [];
+        $structuralUrlsByPostType = [];
+        $priorityPageIdPositions = [];
+        $priorityPageUrlPositions = [];
+
+        foreach ($priorityPageIds as $position => $priorityPageId) {
+            $priorityPageId = (int) $priorityPageId;
+            if ($priorityPageId <= 0 || isset($priorityPageIdPositions[$priorityPageId])) {
+                continue;
+            }
+
+            $priorityPageIdPositions[$priorityPageId] = (int) $position;
+            $permalink = get_permalink($priorityPageId);
+            if (!is_string($permalink) || $permalink === '') {
+                continue;
+            }
+
+            $canonicalPermalink = Sitemap::canonicalizeUrl($permalink);
+            if ($canonicalPermalink !== '' && !isset($priorityPageUrlPositions[$canonicalPermalink])) {
+                $priorityPageUrlPositions[$canonicalPermalink] = (int) $position;
+            }
+        }
 
         foreach ($urls as $url) {
-            // Try to resolve URL to post ID
-            $postId = url_to_postid($url);
-            if ($postId <= 0) {
+            $canonicalUrl = Sitemap::canonicalizeUrl((string) $url);
+            if ($canonicalUrl !== '' && isset($priorityPageUrlPositions[$canonicalUrl])) {
+                $position = $priorityPageUrlPositions[$canonicalUrl];
+                $priorityByPosition[$position] ??= [];
+                $priorityByPosition[$position][] = $url;
+                continue;
+            }
+
+            $sourceDocuments = $canonicalUrl !== ''
+                ? ($provenance[$canonicalUrl] ?? $provenance[$url] ?? [])
+                : [];
+            $sourceDocuments = is_array($sourceDocuments) ? $sourceDocuments : [];
+            $classification = $sourceDocuments === []
+                ? ['result' => DocumentClassifierInterface::RESULT_UNKNOWN, 'post_type' => null]
+                : SitemapSnapshotService::classifyUrlFromProvenance(
+                    $canonicalUrl,
+                    $sourceDocuments,
+                    $documentClassifications,
+                    $structuralUrlsByPostType
+                );
+
+            if ($classification['result'] === DocumentClassifierInterface::RESULT_EXCLUDE) {
                 $other[] = $url;
                 $unresolvedUrlsCount++;
                 if ($unresolvedUrlsCount <= $sampleLimit) {
@@ -193,14 +247,36 @@ final class PriorityFilter
                 continue;
             }
 
-            // Priority pages
-            if (in_array($postId, $priorityPageIds, true)) {
-                $priority[] = $url;
-                continue;
+            $postId = 0;
+            $postType = null;
+            if ($classification['result'] === DocumentClassifierInterface::RESULT_POST_TYPE) {
+                $classifiedPostType = $classification['post_type'];
+                $postType = is_string($classifiedPostType) && $classifiedPostType !== ''
+                    ? $classifiedPostType
+                    : null;
             }
 
-            // Post type classification
-            $postType = get_post_type($postId);
+            if ($postType === null) {
+                $postId = url_to_postid($url);
+                if ($postId <= 0) {
+                    $other[] = $url;
+                    $unresolvedUrlsCount++;
+                    if ($unresolvedUrlsCount <= $sampleLimit) {
+                        $unresolvedUrlsSample[] = $url;
+                    }
+                    continue;
+                }
+
+                if (isset($priorityPageIdPositions[$postId])) {
+                    $position = $priorityPageIdPositions[$postId];
+                    $priorityByPosition[$position] ??= [];
+                    $priorityByPosition[$position][] = $url;
+                    continue;
+                }
+
+                $postType = get_post_type($postId);
+            }
+
             if ($postType && in_array($postType, $postTypeOrder, true)) {
                 if (!isset($byType[$postType])) {
                     $byType[$postType] = [];
@@ -228,6 +304,12 @@ final class PriorityFilter
                     'post_type' => $postTypeLabel,
                 ];
             }
+        }
+
+        ksort($priorityByPosition);
+        $priority = [];
+        foreach ($priorityByPosition as $priorityUrls) {
+            $priority = array_merge($priority, $priorityUrls);
         }
 
         ksort($excludedResolvedTypeCounts);

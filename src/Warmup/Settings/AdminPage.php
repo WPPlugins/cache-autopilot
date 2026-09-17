@@ -635,7 +635,8 @@ final class AdminPage
             return false;
         }
 
-        if (!array_key_exists('version', $saved) || (int) $saved['version'] !== 1) {
+        $version = (int) ($saved['version'] ?? 0);
+        if (!in_array($version, [1, 2], true)) {
             return false;
         }
 
@@ -643,7 +644,7 @@ final class AdminPage
             return false;
         }
 
-        if (!isset($saved['urls']) || !is_array($saved['urls'])) {
+        if ($version === 1 && (!isset($saved['urls']) || !is_array($saved['urls']))) {
             return false;
         }
 

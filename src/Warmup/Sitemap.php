@@ -13,17 +13,14 @@ use Ekesto\CacheWarmup\Settings\SitemapSnapshotService;
  */
 final class Sitemap
 {
-    /** Maximum number of sitemap XML documents to follow. */
-    private const MAX_SITEMAPS = 50;
-
-    /** Maximum number of URLs to collect per full warmup. */
-    private const MAX_URLS = 5000;
-
     /** Cron hook used to rebuild persistent sitemap membership state. */
     public const MEMBERSHIP_REBUILD_HOOK = 'ekesto_ecw_rebuild_membership';
 
     /** Schema version for persistent sitemap membership payloads. */
-    private const MEMBERSHIP_VERSION = 1;
+    private const MEMBERSHIP_VERSION = 2;
+
+    /** Previous expanded membership payload version accepted for inline normalization. */
+    private const LEGACY_MEMBERSHIP_VERSION = 1;
 
     /** Delay before async membership rebuild execution. */
     private const MEMBERSHIP_REBUILD_DELAY_SECONDS = 30;
@@ -105,15 +102,20 @@ final class Sitemap
      * Resolve URLs from configured sitemap URLs.
      *
      * @param array<int,string> $sitemapUrls One or more sitemap URLs.
+     * @param array<string,array<int,string>>|null $provenance Optional canonical URL to source-document map.
      * @return array<int,string> Canonical, de-duplicated URLs.
      */
-    public static function resolveUrls(array $sitemapUrls): array
+    public static function resolveUrls(array $sitemapUrls, ?array &$provenance = null): array
     {
         self::$fetchErrorCount = 0;
         self::$notFoundErrorCount = 0;
         self::$configuredNotFoundErrorCount = 0;
         self::$parseErrorCount = 0;
         self::$parsedDocumentCount = 0;
+        $captureProvenance = $provenance !== null;
+        if ($captureProvenance) {
+            $provenance = [];
+        }
 
         $sitemapUrls = array_values(array_filter(array_map('trim', $sitemapUrls), static fn($v) => $v !== ''));
         if (empty($sitemapUrls)) {
@@ -134,7 +136,7 @@ final class Sitemap
         $queue = $sitemapUrls;
         $urls = [];
 
-        while (!empty($queue) && count($visited) < self::MAX_SITEMAPS && count($urls) < self::MAX_URLS) {
+        while (!empty($queue)) {
             $current = array_shift($queue);
             if ($current === null) {
                 break;
@@ -203,8 +205,11 @@ final class Sitemap
                     continue;
                 }
                 $urls[$canon] = true;
-                if (count($urls) >= self::MAX_URLS) {
-                    break;
+                if ($captureProvenance) {
+                    $provenance[$canon] ??= [];
+                    if (!in_array($current, $provenance[$canon], true)) {
+                        $provenance[$canon][] = $current;
+                    }
                 }
             }
         }
@@ -473,7 +478,7 @@ final class Sitemap
     public static function primeSitemapUrlSetCache(array $urls): void
     {
         $set = self::buildSitemapUrlSetFromUrls($urls);
-        self::persistSitemapUrlSet($set, $urls, 'sitemap', false, null);
+        self::persistSitemapUrlSet($set, 'sitemap', false, null);
     }
 
     /**
@@ -518,7 +523,7 @@ final class Sitemap
                     'canonical_url' => $canon,
                     'initial_set_size' => $initialSetSize,
                     'refreshed_set_size' => count($set),
-                    'host_path_keys' => self::hostPathMembershipKeys($canon),
+                    'lookup_keys' => self::membershipLookupKeys($canon),
                 ]);
                 return false;
             }
@@ -657,7 +662,9 @@ final class Sitemap
             return self::$sitemapUrlSet;
         }
 
-        $saved = get_option(Settings::MEMBERSHIP_OPTION, false);
+        $saved = self::upgradeLegacyMembershipOption(
+            get_option(Settings::MEMBERSHIP_OPTION, false)
+        );
         if ($saved === false) {
             if (Repository::getSitemaps() !== [] && !wp_next_scheduled(self::MEMBERSHIP_REBUILD_HOOK)) {
                 self::scheduleMembershipRebuild(true);
@@ -680,13 +687,16 @@ final class Sitemap
             return null;
         }
 
-        $keys = array_values(array_filter(
-            $saved['set'],
-            static fn($key): bool => is_string($key) && $key !== ''
-        ));
+        $set = [];
+        foreach ($saved['set'] as $key => $present) {
+            if (!is_string($key) || $key === '' || $present !== true) {
+                continue;
+            }
 
-        $flipped = array_flip($keys);
-        self::$sitemapUrlSet = array_fill_keys(array_keys($flipped), true);
+            $set[$key] = true;
+        }
+
+        self::$sitemapUrlSet = $set;
         return self::$sitemapUrlSet;
     }
 
@@ -705,7 +715,9 @@ final class Sitemap
             return [];
         }
 
-        $saved = get_option(Settings::MEMBERSHIP_OPTION, false);
+        $saved = self::upgradeLegacyMembershipOption(
+            get_option(Settings::MEMBERSHIP_OPTION, false)
+        );
         if ($saved === false) {
             return [];
         }
@@ -726,7 +738,7 @@ final class Sitemap
         }
 
         $urls = [];
-        foreach ($saved['urls'] as $url) {
+        foreach (array_keys($saved['set']) as $url) {
             $canon = self::canonicalizeWithContract((string) $url);
             if ($canon === '') {
                 continue;
@@ -741,8 +753,7 @@ final class Sitemap
     /**
      * Persist membership state in request memory and the non-autoloaded option.
      *
-     * @param array<string,bool> $set Tolerant membership key set.
-     * @param array<int,string> $urls Canonical URL list for fallback preparation.
+     * @param array<string,bool> $set Ordered canonical URL membership set.
      * @param string $source Membership source tag.
      * @param bool $degraded Whether the snapshot uses degraded fallback data.
      * @param string|null $lastError Optional last rebuild error.
@@ -752,7 +763,6 @@ final class Sitemap
      */
     private static function persistSitemapUrlSet(
         array $set,
-        array $urls,
         string $source = 'sitemap',
         bool $degraded = false,
         ?string $lastError = null,
@@ -761,25 +771,10 @@ final class Sitemap
     ): void {
         self::$sitemapUrlSet = $available ? $set : null;
 
-        $canonicalUrls = [];
-        foreach ($urls as $url) {
-            $canon = self::canonicalizeWithContract((string) $url);
-            if ($canon === '') {
-                continue;
-            }
-
-            if (isset($canonicalUrls[$canon])) {
-                continue;
-            }
-
-            $canonicalUrls[$canon] = true;
-        }
-
-        $urlList = array_keys($canonicalUrls);
+        $urlList = array_keys($set);
         $payload = [
             'version' => self::MEMBERSHIP_VERSION,
-            'set' => array_keys($set),
-            'urls' => $urlList,
+            'set' => $set,
             'url_count' => count($urlList),
             'built_at' => $available ? gmdate('c') : null,
             'sitemaps_hash' => SitemapSnapshotService::hashSitemapUrls(Repository::getSitemaps()),
@@ -997,7 +992,9 @@ final class Sitemap
 
         try {
             $sitemaps = Repository::getSitemaps();
-            $existing = get_option(Settings::MEMBERSHIP_OPTION, false);
+            $existing = self::upgradeLegacyMembershipOption(
+                get_option(Settings::MEMBERSHIP_OPTION, false)
+            );
             $existingValidation = self::validateMembershipOption($existing);
             if (!$existingValidation['valid'] && $existing !== false) {
                 self::logMembershipCorruption($existingValidation['reason'], $existing);
@@ -1039,7 +1036,6 @@ final class Sitemap
                     : null;
                 self::persistSitemapUrlSet(
                     $set,
-                    $urls,
                     'sitemap',
                     false,
                     $partialError,
@@ -1074,7 +1070,6 @@ final class Sitemap
                         $fallbackSet = self::buildSitemapUrlSetFromUrls($fallbackUrls);
                         self::persistSitemapUrlSet(
                             $fallbackSet,
-                            $fallbackUrls,
                             'fallback',
                             true,
                             $fallbackError,
@@ -1109,7 +1104,6 @@ final class Sitemap
                 } else {
                     self::persistSitemapUrlSet(
                         [],
-                        [],
                         'unavailable',
                         false,
                         'Sitemap fetch failed and fallback URLs were empty',
@@ -1125,7 +1119,7 @@ final class Sitemap
                 return;
             }
 
-            self::persistSitemapUrlSet([], [], 'sitemap', false, null);
+            self::persistSitemapUrlSet([], 'sitemap', false, null);
             Debug::log('[Sitemap] rebuild_success', [
                 'url_count' => 0,
                 'set_size' => 0,
@@ -1219,7 +1213,9 @@ final class Sitemap
      */
     private static function updateMembershipLastError(string $error, string $errorCode): void
     {
-        $saved = get_option(Settings::MEMBERSHIP_OPTION, false);
+        $saved = self::upgradeLegacyMembershipOption(
+            get_option(Settings::MEMBERSHIP_OPTION, false)
+        );
         $validation = self::validateMembershipOption($saved);
         if (!$validation['valid']) {
             return;
@@ -1257,11 +1253,7 @@ final class Sitemap
             ];
         }
 
-        if (
-            !array_key_exists('version', $data)
-            || !array_key_exists('set', $data)
-            || !array_key_exists('urls', $data)
-        ) {
+        if (!array_key_exists('version', $data) || !array_key_exists('set', $data)) {
             return [
                 'valid' => false,
                 'reason' => 'missing_keys',
@@ -1275,17 +1267,62 @@ final class Sitemap
             ];
         }
 
-        if (!is_array($data['set']) || !is_array($data['urls'])) {
+        if (!is_array($data['set'])) {
             return [
                 'valid' => false,
                 'reason' => 'invalid_structure',
             ];
         }
 
+        foreach ($data['set'] as $key => $present) {
+            if (!is_string($key) || $key === '' || $present !== true) {
+                return [
+                    'valid' => false,
+                    'reason' => 'invalid_set_entry',
+                ];
+            }
+        }
+
         return [
             'valid' => true,
             'reason' => '',
         ];
+    }
+
+    /**
+     * Normalize an expanded version-1 payload into the compact version-2 shape.
+     *
+     * This is a metadata-only option rewrite: it preserves the ordered canonical
+     * URL list and all operational status fields without fetching the sitemap.
+     *
+     * @param mixed $saved Raw persisted membership payload.
+     * @return mixed Version-2 payload, unchanged non-legacy input, or malformed legacy input.
+     */
+    private static function upgradeLegacyMembershipOption(mixed $saved): mixed
+    {
+        if (!is_array($saved) || (int) ($saved['version'] ?? 0) !== self::LEGACY_MEMBERSHIP_VERSION) {
+            return $saved;
+        }
+
+        if (!isset($saved['set'], $saved['urls']) || !is_array($saved['set']) || !is_array($saved['urls'])) {
+            return $saved;
+        }
+
+        $set = self::buildSitemapUrlSetFromUrls($saved['urls']);
+        $saved['version'] = self::MEMBERSHIP_VERSION;
+        $saved['set'] = $set;
+        $saved['url_count'] = count($set);
+        unset($saved['urls']);
+
+        update_option(Settings::MEMBERSHIP_OPTION, $saved, false);
+
+        Debug::log('[Sitemap] membership_schema_upgraded', [
+            'from_version' => self::LEGACY_MEMBERSHIP_VERSION,
+            'to_version' => self::MEMBERSHIP_VERSION,
+            'url_count' => count($set),
+        ]);
+
+        return $saved;
     }
 
     /**
@@ -1370,16 +1407,6 @@ final class Sitemap
             }
 
             $set[$c] = true;
-
-            // Add tolerant variants for URLs without query strings.
-            if (strpos($c, '?') === false) {
-                $set[trailingslashit($c)] = true;
-                $set[untrailingslashit($c)] = true;
-
-                foreach (self::hostPathMembershipKeys($c) as $membershipKey) {
-                    $set[$membershipKey] = true;
-                }
-            }
         }
 
         return $set;
@@ -1397,30 +1424,10 @@ final class Sitemap
     {
         $matchType = null;
 
-        if (isset($set[$canon])) {
-            $matchType = 'exact';
-            return true;
-        }
-
-        // Tolerate trailing slash differences for URLs without a query string.
-        if (strpos($canon, '?') === false) {
-            $trail = trailingslashit($canon);
-            if (isset($set[$trail])) {
-                $matchType = 'trailing_slash';
+        foreach (self::membershipLookupKeys($canon) as $lookupKey => $lookupMatchType) {
+            if (isset($set[$lookupKey])) {
+                $matchType = $lookupMatchType;
                 return true;
-            }
-
-            $untrail = untrailingslashit($canon);
-            if (isset($set[$untrail])) {
-                $matchType = 'untrailing_slash';
-                return true;
-            }
-
-            foreach (self::hostPathMembershipKeys($canon) as $membershipKey) {
-                if (isset($set[$membershipKey])) {
-                    $matchType = 'host_path';
-                    return true;
-                }
             }
         }
 
@@ -1428,37 +1435,43 @@ final class Sitemap
     }
 
     /**
-     * Build scheme-insensitive host+path membership keys for a canonical URL.
+     * Build transient lookup keys for one canonical membership candidate.
+     *
+     * The persisted set remains one canonical absolute URL per logical URL.
+     * Slash tolerance and HTTP/HTTPS equivalence are derived only for lookup.
+     * Replacing the scheme without recanonicalizing intentionally preserves the
+     * original authority and custom/default-port distinction.
      *
      * @param string $canonical Canonical absolute URL.
-     * @return array<int,string> Membership keys.
+     * @return array<string,string> Lookup key to diagnostic match type.
      */
-    private static function hostPathMembershipKeys(string $canonical): array
+    private static function membershipLookupKeys(string $canonical): array
     {
-        $parts = wp_parse_url($canonical);
-        if (!is_array($parts) || empty($parts['host'])) {
-            return [];
-        }
-
-        $host = strtolower((string) $parts['host']);
-        $port = isset($parts['port']) ? (int) $parts['port'] : 0;
-        if ($port > 0) {
-            $host .= ':' . $port;
-        }
-
-        $path = isset($parts['path']) ? (string) $parts['path'] : '/';
-        if ($path === '') {
-            $path = '/';
-        }
-
-        $path = preg_replace('#/+#', '/', $path) ?? $path;
-
         $keys = [];
-        $keys[] = 'ecw_hp::' . $host . '|' . $path;
-        $keys[] = 'ecw_hp::' . $host . '|' . trailingslashit($path);
-        $keys[] = 'ecw_hp::' . $host . '|' . untrailingslashit($path);
+        $keys[$canonical] = 'exact';
 
-        return array_values(array_unique($keys));
+        if (strpos($canonical, '?') === false) {
+            $trailing = trailingslashit($canonical);
+            $untrailing = untrailingslashit($canonical);
+            if (!array_key_exists($trailing, $keys)) {
+                $keys[$trailing] = 'trailing_slash';
+            }
+            if (!array_key_exists($untrailing, $keys)) {
+                $keys[$untrailing] = 'untrailing_slash';
+            }
+        }
+
+        $alternateScheme = str_starts_with($canonical, 'https://') ? 'http://' : 'https://';
+        $alternate = preg_replace('#^https?://#', $alternateScheme, $canonical, 1);
+        if (is_string($alternate) && $alternate !== $canonical) {
+            $keys[$alternate] = 'host_path';
+            if (strpos($alternate, '?') === false) {
+                $keys[trailingslashit($alternate)] = 'host_path';
+                $keys[untrailingslashit($alternate)] = 'host_path';
+            }
+        }
+
+        return $keys;
     }
 
     /**

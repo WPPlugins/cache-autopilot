@@ -859,12 +859,14 @@ final class Queue
      * have written into the companion buffer just before status flipped to `running`.
      *
      * @param string $runId Active run identifier.
-     * @param int $maxUrls Configured run cap.
+     * @param int $maxUrls Deprecated queue cap retained for mixed-version compatibility.
      * @param int $existingPendingCount Number of already-committed pending URLs at the queue head.
      * @return void
      */
     public static function drainPreparingBufferIntoRunningQueue(string $runId, int $maxUrls, int $existingPendingCount = 0): void
     {
+        unset($maxUrls, $existingPendingCount);
+
         $runId = trim($runId);
         if ($runId === '') {
             self::clearPreparingBuffer();
@@ -901,7 +903,6 @@ final class Queue
         $currentUrls = array_values(array_map('strval', $state['urls']));
         $cursor = isset($state['cursor']) ? (int) $state['cursor'] : 0;
         $cursor = max(0, min($cursor, count($currentUrls)));
-        $existingPendingCount = max(0, min($existingPendingCount, count($currentUrls)));
         $insertUrls = [];
         foreach ($pendingUrls as $url) {
             if ($url === '') {
@@ -924,16 +925,7 @@ final class Queue
         }
 
         if ($insertUrls !== []) {
-            $maxUrls = max(1, $maxUrls);
             array_splice($currentUrls, $cursor, 0, $insertUrls);
-
-            $plannedCount = max(0, count($state['urls']) - $existingPendingCount);
-            $excess = max(0, count($currentUrls) - $maxUrls);
-            $dropPlanned = min($plannedCount, $excess);
-
-            if ($dropPlanned > 0) {
-                $currentUrls = array_slice($currentUrls, 0, count($currentUrls) - $dropPlanned);
-            }
 
             $state['urls'] = $currentUrls;
             $state['total_urls'] = count($currentUrls);
@@ -1343,8 +1335,6 @@ final class Queue
         $preexistingUrlSet = array_fill_keys(array_map('strval', (array) ($state['urls'] ?? [])), true);
         $preexistingNormalSet = array_diff_key($preexistingUrlSet, $preexistingPaginationSet);
 
-        $maxUrls = Repository::getInt('advanced.max_urls_per_run', Settings::DEFAULT_MAX_URLS_PER_RUN);
-
         $didPersistState = false;
         $shouldUpdateTotal = false;
         $totalUrlsForUpdate = 0;
@@ -1367,7 +1357,6 @@ final class Queue
                 $trustedCanonicalSet,
                 $trigger,
                 $meta,
-                $maxUrls,
                 $paginationCanonicalSet,
                 $normalCanonicalSet,
                 $paginationContext
@@ -1399,7 +1388,7 @@ final class Queue
             self::isRunningFullState($state)
             && isset($state['urls']) && is_array($state['urls'])
         ) {
-            $spliced = self::spliceIntoRunningFullBatch($state, $canonicalUrls, $maxUrls);
+            $spliced = self::spliceIntoRunningFullBatch($state, $canonicalUrls);
             $state = $spliced['state'];
             $detailRows = $spliced['detail_rows'];
 
@@ -1420,7 +1409,7 @@ final class Queue
             $state = $correlationResult['state'];
 
             $promoted = self::maybePromoteTrigger($state, $trigger, $meta);
-            $merged = self::appendIntoSingleRunBatch($state, $canonicalUrls, $maxUrls);
+            $merged = self::appendIntoSingleRunBatch($state, $canonicalUrls);
             $state = $merged['state'];
             $detailRows = $merged['detail_rows'];
 
@@ -1466,7 +1455,7 @@ final class Queue
             $correlationResult = self::applyTargetedCorrelationMeta($state, $meta, true);
             $state = $correlationResult['state'];
 
-            $merged = self::appendIntoSingleRunBatch($state, $canonicalUrls, $maxUrls);
+            $merged = self::appendIntoSingleRunBatch($state, $canonicalUrls);
             $state = $merged['state'];
             $detailRows = $merged['detail_rows'];
             $didPersistState = true;
@@ -1571,7 +1560,7 @@ final class Queue
      * - Requires an operational selected cache adapter; otherwise it bails without queuing work.
      * - Recovers stale runs before deciding how to enqueue.
      * - If a full run is active: prioritizes the URL near the current cursor.
-     * - If a single run is active: merges the URL into the active run (deduped), capped.
+     * - If a single run is active: merges the URL into the active run (deduped).
      * - Otherwise: starts a new single run with exactly one URL.
      * - Always schedules WP-Cron immediately after enqueue/merge.
      *
@@ -1606,9 +1595,6 @@ final class Queue
         // 3) Load current state and recover stale runs first.
         $state = self::get();
         self::recoverIfStale($state);
-
-        // 4) Read queue cap once for merge paths.
-        $maxUrls = Repository::getInt('advanced.max_urls_per_run', Settings::DEFAULT_MAX_URLS_PER_RUN);
 
         /**
          * 5) If a full run is active, merge this URL into the active queue.
@@ -1646,17 +1632,6 @@ final class Queue
             $logResult = 'queued_prioritized_full';
 
             if ($existingIndex === false) {
-                if (count($currentUrls) >= $maxUrls) {
-                    Logger::appendDetails((string) ($state['run_id'] ?? ''), [
-                        'url' => $url,
-                        'result' => 'queued_drop_cap',
-                        'error' => sprintf('Queue cap reached (%d).', $maxUrls),
-                    ]);
-
-                    Runner::scheduleSoon();
-                    return;
-                }
-
                 array_splice($currentUrls, $cursor, 0, [$url]);
                 $didChange = true;
                 $logResult = 'queued_prioritized_full_new';
@@ -1710,7 +1685,15 @@ final class Queue
             $existingTrigger = (string) ($state['trigger'] ?? '');
 
             if (self::isRunLocked()) {
-                $buffered = self::bufferIntoRunningTargetedRun($state, [$url], [], $trigger, $meta, $maxUrls, [], [$url => true]);
+                $buffered = self::bufferIntoRunningTargetedRun(
+                    $state,
+                    [$url],
+                    [],
+                    $trigger,
+                    $meta,
+                    [],
+                    [$url => true]
+                );
                 if (empty($buffered['stale_run'])) {
                     return;
                 }
@@ -1750,7 +1733,7 @@ final class Queue
                 ]);
             }
 
-            $merged = self::appendIntoSingleRunBatch($state, [$url], $maxUrls);
+            $merged = self::appendIntoSingleRunBatch($state, [$url]);
             if ($merged['did_change']) {
                 $state = $merged['state'];
                 self::set($state);
@@ -1906,7 +1889,6 @@ final class Queue
      *
      * @param array<string,mixed> $state Active queue state.
      * @param array<int,string>   $urls Canonical URLs.
-     * @param int                 $maxUrls Queue cap.
      * @return array{
      *   state:array<string,mixed>,
      *   detail_rows:array<int,array<string,mixed>>,
@@ -1915,7 +1897,7 @@ final class Queue
      *   total_urls:int
      * }
      */
-    private static function spliceIntoRunningFullBatch(array $state, array $urls, int $maxUrls): array
+    private static function spliceIntoRunningFullBatch(array $state, array $urls): array
     {
         $state = self::normalizeState($state);
         $detailRows = [];
@@ -1946,15 +1928,6 @@ final class Queue
             $logResult = 'queued_prioritized_full';
 
             if ($existingIndex === false) {
-                if (count($currentUrls) >= $maxUrls) {
-                    $detailRows[] = [
-                        'url' => $url,
-                        'result' => 'queued_drop_cap',
-                        'error' => sprintf('Queue cap reached (%d).', $maxUrls),
-                    ];
-                    continue;
-                }
-
                 array_splice($currentUrls, $cursor, 0, [$url]);
                 $didChange = true;
                 $didAdd = true;
@@ -2046,7 +2019,6 @@ final class Queue
      *
      * @param array<string,mixed> $state Active queue state.
      * @param array<int,string>   $urls Canonical URLs.
-     * @param int                 $maxUrls Queue cap.
      * @return array{
      *   state:array<string,mixed>,
      *   detail_rows:array<int,array<string,mixed>>,
@@ -2055,7 +2027,7 @@ final class Queue
      *   total_urls:int
      * }
      */
-    private static function appendIntoSingleRunBatch(array $state, array $urls, int $maxUrls): array
+    private static function appendIntoSingleRunBatch(array $state, array $urls): array
     {
         $state = self::normalizeState($state);
         $detailRows = [];
@@ -2066,15 +2038,6 @@ final class Queue
 
         foreach ($urls as $url) {
             if (isset($existing[$url])) {
-                continue;
-            }
-
-            if (count($existing) >= $maxUrls) {
-                $detailRows[] = [
-                    'url' => $url,
-                    'result' => 'queued_drop_cap',
-                    'error' => sprintf('Queue cap reached (%d).', $maxUrls),
-                ];
                 continue;
             }
 
@@ -2109,7 +2072,6 @@ final class Queue
      * @param array<string,bool> $trustedSet Trusted canonical URL set.
      * @param string $trigger Incoming trigger key.
      * @param array<string,mixed> $meta Incoming trigger metadata.
-     * @param int $maxUrls Maximum unique URLs allowed in the run.
      * @param array<string,bool> $paginationSet Pagination canonical URL set.
      * @param array<string,bool> $normalSet Normal canonical URL set.
      * @param array<string,array<string,mixed>> $paginationContext Pagination archive identity and page metadata.
@@ -2121,7 +2083,6 @@ final class Queue
         array $trustedSet,
         string $trigger,
         array $meta,
-        int $maxUrls,
         array $paginationSet = [],
         array $normalSet = [],
         array $paginationContext = []
@@ -2178,7 +2139,6 @@ final class Queue
                 $trustedSet,
                 $trigger,
                 $meta,
-                $maxUrls,
                 $paginationSet,
                 $normalSet,
                 $paginationContext
@@ -2198,7 +2158,6 @@ final class Queue
      * @param array<string,bool> $trustedSet Trusted canonical URL set.
      * @param string $trigger Incoming trigger key.
      * @param array<string,mixed> $meta Incoming trigger metadata.
-     * @param int $maxUrls Maximum unique URLs allowed in the run.
      * @param array<string,bool> $paginationSet Pagination canonical URL set.
      * @param array<string,bool> $normalSet Normal canonical URL set.
      * @param array<string,array<string,mixed>> $paginationContext Pagination archive identity and page metadata.
@@ -2210,7 +2169,6 @@ final class Queue
         array $trustedSet,
         string $trigger,
         array $meta,
-        int $maxUrls,
         array $paginationSet = [],
         array $normalSet = [],
         array $paginationContext = []
@@ -2236,15 +2194,9 @@ final class Queue
 
         $uniqueUrls = array_fill_keys(array_map('strval', array_merge($state['urls'], $buffer['urls'])), true);
         $didAdd = false;
-        $droppedAtCap = 0;
 
         foreach ($urls as $url) {
             if (isset($uniqueUrls[$url])) {
-                continue;
-            }
-
-            if (count($uniqueUrls) >= $maxUrls) {
-                $droppedAtCap++;
                 continue;
             }
 
@@ -2252,13 +2204,6 @@ final class Queue
             $buffer['urls'] = self::normalizeUrlList($buffer['urls']);
             $uniqueUrls[$url] = true;
             $didAdd = true;
-        }
-
-        if ($droppedAtCap > 0) {
-            Debug::warn('Targeted queue cap reached while runner was active', [
-                'dropped' => $droppedAtCap,
-                'limit' => $maxUrls,
-            ]);
         }
 
         if ($trustedSet !== []) {
@@ -3184,7 +3129,6 @@ final class Queue
         $manualExclusions = Repository::getManualExclusions();
         $postTypeOrder = Repository::normalizePostTypeOrderArray(Repository::get('priorities.post_type_order'));
         $priorityPageIds = Repository::normalizePriorityPageIdsArray(Repository::get('priorities.priority_pages'));
-        $maxUrls = Repository::getInt('advanced.max_urls_per_run', Settings::DEFAULT_MAX_URLS_PER_RUN);
         $languageAdapter = AdapterFactory::create();
         $priorityTargets = InvalidatorMultilingualBridge::resolvePriorityTargets(
             $priorityPageIds,
@@ -3215,7 +3159,6 @@ final class Queue
             'priority_page_fanout_enabled' => $priorityPageFanoutEnabled,
             'date_archives_enabled' => $dateArchivesEnabled,
             'archive_pagination_settings' => $archivePaginationSettings,
-            'max_urls_per_run' => max(1, $maxUrls),
             'multilingual_adapter_key' => $languageAdapterKey,
             'default_language' => $defaultLanguage,
             'trigger_family' => $triggerFamily,

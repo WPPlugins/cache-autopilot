@@ -660,7 +660,8 @@ final class RestController
                 return self::applyRestNoCache($response);
             }
 
-            $urls = Sitemap::resolveUrls($sitemaps);
+            $provenance = [];
+            $urls = Sitemap::resolveUrls($sitemaps, $provenance);
             $warning = null;
             $lastError = null;
 
@@ -689,7 +690,8 @@ final class RestController
             $snapshot = SitemapSnapshotService::defaultSnapshot();
             $snapshot['sitemaps_hash'] = $currentHash;
             $snapshot['generated_at'] = gmdate('c');
-            $snapshot['post_types'] = SitemapSnapshotService::classifyPostTypesFromUrls($urls);
+            $snapshot['post_types'] = SitemapSnapshotService::classifyPostTypesFromUrls($urls, $provenance);
+            $snapshot['url_count'] = count($urls);
             $snapshot['warning'] = $warning;
             $snapshot['last_error'] = null;
             $snapshot['source'] = 'manual_refresh';

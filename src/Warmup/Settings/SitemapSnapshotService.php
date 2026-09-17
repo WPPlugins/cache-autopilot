@@ -4,7 +4,11 @@ declare(strict_types=1);
 namespace Ekesto\CacheWarmup\Settings;
 
 use Ekesto\CacheWarmup\Multilingual\AdapterFactory;
-use Ekesto\CacheWarmup\WarmupRuntime;
+use Ekesto\CacheWarmup\Multilingual\DirectUrlLanguageAdapterInterface;
+use Ekesto\CacheWarmup\Multilingual\LanguageAdapterInterface;
+use Ekesto\CacheWarmup\Sitemap;
+use Ekesto\CacheWarmup\SitemapClassification\DocumentClassifierFactory;
+use Ekesto\CacheWarmup\SitemapClassification\DocumentClassifierInterface;
 use Ekesto\CacheWarmup\Settings;
 
 /**
@@ -87,6 +91,9 @@ final class SitemapSnapshotService
         $snapshot['last_full_warm_hash'] = isset($snapshot['last_full_warm_hash']) ? sanitize_text_field((string) $snapshot['last_full_warm_hash']) : '';
         $snapshot['last_full_warm_at'] = self::sanitizeIsoTimestamp($snapshot['last_full_warm_at'] ?? null);
         $snapshot['last_full_warm_url_count'] = isset($snapshot['last_full_warm_url_count']) ? max(0, (int) $snapshot['last_full_warm_url_count']) : 0;
+        $snapshot['url_count'] = isset($saved['url_count']) && is_numeric($saved['url_count'])
+            ? max(0, (int) $saved['url_count'])
+            : null;
 
         $postTypes = isset($snapshot['post_types']) && is_array($snapshot['post_types']) ? $snapshot['post_types'] : [];
         $snapshot['post_types'] = [];
@@ -140,6 +147,7 @@ final class SitemapSnapshotService
             'warning' => null,
             'last_error' => null,
             'source' => '',
+            'url_count' => null,
             'last_full_warm_hash' => '',
             'last_full_warm_at' => null,
             'last_full_warm_url_count' => 0,
@@ -192,6 +200,9 @@ final class SitemapSnapshotService
             'is_stale' => $isStale,
             'generated_at' => $generatedAt !== '' ? $generatedAt : null,
             'snapshot_source' => (string) ($snapshot['source'] ?? ''),
+            'sitemap_url_count' => is_numeric($snapshot['url_count'] ?? null)
+                ? max(0, (int) $snapshot['url_count'])
+                : null,
             'last_error' => !empty($snapshot['last_error']) ? (string) $snapshot['last_error'] : null,
             'status_message' => $statusMessage,
             'last_full_warm_at' => !empty($snapshot['last_full_warm_at']) ? (string) $snapshot['last_full_warm_at'] : null,
@@ -205,33 +216,54 @@ final class SitemapSnapshotService
      * only posts in that language are counted. Unknown language stays fail-open.
      *
      * @param array<int,string> $urls Resolved sitemap URLs.
+     * @param array<string,array<int,string>> $provenance Canonical URL to source-document map.
      * @return array<int,array{name:string,label:string,count:int}> Classified post-type counts.
      */
-    public static function classifyPostTypesFromUrls(array $urls): array
+    public static function classifyPostTypesFromUrls(array $urls, array $provenance = []): array
     {
         $excludedPostTypes = ['attachment'];
         $typeCount = [];
+        $documentClassifications = [];
+        $structuralUrlsByPostType = [];
         $languageAdapter = AdapterFactory::create();
         $defaultLanguage = $languageAdapter?->getDefaultLanguage();
 
         foreach ($urls as $url) {
-            $postId = url_to_postid((string) $url);
-            if ($postId <= 0) {
+            $url = (string) $url;
+            $classification = self::classifyUrlFromProvenance(
+                $url,
+                $provenance[$url] ?? [],
+                $documentClassifications,
+                $structuralUrlsByPostType
+            );
+            if ($classification['result'] === DocumentClassifierInterface::RESULT_EXCLUDE) {
                 continue;
             }
 
-            $postType = get_post_type($postId);
-            if (!$postType || in_array($postType, $excludedPostTypes, true)) {
-                continue;
-            }
-
-            if ($languageAdapter !== null && is_string($defaultLanguage) && $defaultLanguage !== '') {
-                $postLanguage = $languageAdapter->getUrlLanguage((string) $url);
-                if (!is_string($postLanguage) || $postLanguage === '') {
-                    $postLanguage = $languageAdapter->getPostLanguage($postId, $postType);
+            $postType = null;
+            if ($classification['result'] === DocumentClassifierInterface::RESULT_POST_TYPE) {
+                $postType = $classification['post_type'];
+                if (!is_string($postType) || $postType === '' || in_array($postType, $excludedPostTypes, true)) {
+                    continue;
                 }
 
-                if (is_string($postLanguage) && $postLanguage !== '' && strtolower($postLanguage) !== strtolower($defaultLanguage)) {
+                if ($postType !== null && $languageAdapter !== null && is_string($defaultLanguage) && $defaultLanguage !== '') {
+                    if (!$languageAdapter instanceof DirectUrlLanguageAdapterInterface) {
+                        $postType = null;
+                    } else {
+                        $postLanguage = $languageAdapter->getUrlLanguage($url);
+                        if (!is_string($postLanguage) || $postLanguage === '') {
+                            $postType = null;
+                        } elseif (strtolower($postLanguage) !== strtolower($defaultLanguage)) {
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            if ($postType === null) {
+                $postType = self::classifyPostTypeFromUrl($url, $languageAdapter, $defaultLanguage);
+                if ($postType === null || in_array($postType, $excludedPostTypes, true)) {
                     continue;
                 }
             }
@@ -254,6 +286,155 @@ final class SitemapSnapshotService
 
         usort($result, static fn(array $a, array $b): int => $b['count'] <=> $a['count']);
         return $result;
+    }
+
+    /**
+     * Classify one URL from its sitemap provenance without reverse resolution.
+     *
+     * Structural URLs deliberately return unknown so callers preserve their
+     * existing fallback behavior instead of treating archives as singular posts.
+     *
+     * @param string $url Canonical sitemap URL.
+     * @param array<int,string> $sourceDocuments Source sitemap document URLs.
+     * @param array<string,array{result:string,post_type:string|null}> $documentClassifications Request-local document cache.
+     * @param array<string,array<string,bool>> $structuralUrlsByPostType Request-local structural URL cache.
+     * @return array{result:string,post_type:string|null} Safe provenance classification.
+     */
+    public static function classifyUrlFromProvenance(
+        string $url,
+        array $sourceDocuments,
+        array &$documentClassifications,
+        array &$structuralUrlsByPostType
+    ): array {
+        $classification = self::classifyFromProvenance($sourceDocuments, $documentClassifications);
+        if ($classification['result'] !== DocumentClassifierInterface::RESULT_POST_TYPE) {
+            return $classification;
+        }
+
+        $postType = $classification['post_type'];
+        if (!is_string($postType) || $postType === '') {
+            return [
+                'result' => DocumentClassifierInterface::RESULT_UNKNOWN,
+                'post_type' => null,
+            ];
+        }
+
+        if (self::isKnownStructuralUrl($url, $postType, $structuralUrlsByPostType)) {
+            return [
+                'result' => DocumentClassifierInterface::RESULT_UNKNOWN,
+                'post_type' => null,
+            ];
+        }
+
+        return $classification;
+    }
+
+    /**
+     * Classify one URL from all source sitemap documents.
+     *
+     * @param array<int,string> $sourceDocuments Source sitemap document URLs.
+     * @param array<string,array{result:string,post_type:string|null}> $documentClassifications Request-local document cache.
+     * @return array{result:string,post_type:string|null} Combined classification.
+     */
+    private static function classifyFromProvenance(array $sourceDocuments, array &$documentClassifications): array
+    {
+        $combined = null;
+        foreach ($sourceDocuments as $sourceDocument) {
+            $sourceDocument = (string) $sourceDocument;
+            if (!isset($documentClassifications[$sourceDocument])) {
+                $documentClassifications[$sourceDocument] = DocumentClassifierFactory::classify($sourceDocument);
+            }
+            $classification = $documentClassifications[$sourceDocument];
+            if ($classification['result'] === DocumentClassifierInterface::RESULT_UNKNOWN) {
+                return $classification;
+            }
+
+            if ($combined !== null && $classification !== $combined) {
+                return [
+                    'result' => DocumentClassifierInterface::RESULT_UNKNOWN,
+                    'post_type' => null,
+                ];
+            }
+            $combined = $classification;
+        }
+
+        return $combined ?? [
+            'result' => DocumentClassifierInterface::RESULT_UNKNOWN,
+            'post_type' => null,
+        ];
+    }
+
+    /**
+     * Preserve the existing reverse-resolution and multilingual fallback path.
+     *
+     * @param string $url Canonical sitemap URL.
+     * @param LanguageAdapterInterface|null $languageAdapter Active multilingual adapter.
+     * @param string|null $defaultLanguage Default language code.
+     * @return string|null Resolved post type, or null when excluded/unresolved.
+     */
+    private static function classifyPostTypeFromUrl(
+        string $url,
+        ?LanguageAdapterInterface $languageAdapter,
+        ?string $defaultLanguage
+    ): ?string
+    {
+        $postId = url_to_postid($url);
+        if ($postId <= 0) {
+            return null;
+        }
+
+        $postType = get_post_type($postId);
+        if (!is_string($postType) || $postType === '') {
+            return null;
+        }
+
+        if ($languageAdapter !== null && is_string($defaultLanguage) && $defaultLanguage !== '') {
+            $postLanguage = $languageAdapter->getUrlLanguage($url);
+            if (!is_string($postLanguage) || $postLanguage === '') {
+                $postLanguage = $languageAdapter->getPostLanguage($postId, $postType);
+            }
+
+            if (is_string($postLanguage) && $postLanguage !== '' && strtolower($postLanguage) !== strtolower($defaultLanguage)) {
+                return null;
+            }
+        }
+
+        return $postType;
+    }
+
+    /**
+     * Detect provider-added archive or posts-home URLs that are not singular posts.
+     *
+     * @param string $url Canonical sitemap URL.
+     * @param string $postType Classified post type.
+     * @param array<string,array<string,bool>> $structuralUrlsByPostType Request-local structural URL cache.
+     * @return bool Whether existing reverse resolution must decide the URL.
+     */
+    private static function isKnownStructuralUrl(
+        string $url,
+        string $postType,
+        array &$structuralUrlsByPostType
+    ): bool
+    {
+        if (!isset($structuralUrlsByPostType[$postType])) {
+            $structuralUrlsByPostType[$postType] = [];
+            $archiveUrl = get_post_type_archive_link($postType);
+            if (is_string($archiveUrl) && $archiveUrl !== '') {
+                $canonicalArchiveUrl = Sitemap::canonicalizeUrl($archiveUrl);
+                if ($canonicalArchiveUrl !== '') {
+                    $structuralUrlsByPostType[$postType][$canonicalArchiveUrl] = true;
+                }
+            }
+
+            if ($postType === 'page' && get_option('show_on_front') === 'posts') {
+                $homeUrl = Sitemap::canonicalizeUrl(home_url('/'));
+                if ($homeUrl !== '') {
+                    $structuralUrlsByPostType[$postType][$homeUrl] = true;
+                }
+            }
+        }
+
+        return isset($structuralUrlsByPostType[$postType][$url]);
     }
 
     /**
