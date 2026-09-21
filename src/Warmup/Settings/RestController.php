@@ -315,7 +315,8 @@ final class RestController
         }
 
         $showAllRows = rest_sanitize_boolean($request->get_param('all'));
-        $rows = self::decorateLogRows([$row], $showAllRows);
+        $visibleLimit = max(0, (int) $request->get_param('limit'));
+        $rows = self::decorateLogRows([$row], $showAllRows, $visibleLimit);
         $decoratedRow = isset($rows[0]) && is_array($rows[0]) ? $rows[0] : [];
 
         $response = new \WP_REST_Response(['log' => $decoratedRow], 200);
@@ -823,9 +824,11 @@ final class RestController
      * Add UI-friendly derived display fields to raw log rows.
      *
      * @param array<int,array<string,mixed>> $rows Raw rows from database query.
+     * @param bool $showAllRows Preserve the legacy all-rows detail request.
+     * @param int $visibleLimit Number of leading URL rows requested by the UI.
      * @return array<int,array<string,mixed>> Decorated rows.
      */
-    private static function decorateLogRows(array $rows, bool $showAllRows = false): array
+    private static function decorateLogRows(array $rows, bool $showAllRows = false, int $visibleLimit = 0): array
     {
         $activeQueue = self::getActiveQueueSnapshot();
 
@@ -858,7 +861,11 @@ final class RestController
                 );
 
                 $totalUrls = (int) $row['total_urls'];
-                $queueRows = self::buildQueueEventRows($activeQueue);
+                // Queue-ordered runs use queue URLs directly so the preview
+                // does not materialize every pending URL as a detail row.
+                $queueRows = in_array($mode, ['full', 'single'], true)
+                    ? []
+                    : self::buildQueueEventRows($activeQueue);
                 $activeQueueForRow = $activeQueue;
 
                 $storedStatus = sanitize_key((string) ($row['status'] ?? ''));
@@ -883,7 +890,15 @@ final class RestController
             $row['not_warmed_urls'] = self::calculateNotWarmedUrls($row, $details);
             $row = array_merge(
                 $row,
-                self::buildLogEventPreview($details, $totalUrls, $queueRows, $activeQueueForRow, $showAllRows)
+                self::buildLogEventPreview(
+                    $details,
+                    $totalUrls,
+                    $queueRows,
+                    $activeQueueForRow,
+                    $showAllRows,
+                    $visibleLimit,
+                    in_array($mode, ['full', 'single'], true)
+                )
             );
 
             $rows[$index] = $row;
@@ -923,10 +938,16 @@ final class RestController
     }
 
     /**
-     * Build additive UI event fields for log rows from details.events.
+     * Build additive UI event fields for log rows from details.events and the
+     * active queue. A positive visible limit returns that many leading URLs.
      *
      * @param array<string,mixed> $details Decoded details payload.
      * @param int                 $totalUrls Run-level total URL count.
+     * @param array<int,array<string,mixed>> $queueRows Live pending URL rows.
+     * @param array<string,mixed> $activeQueue Active queue snapshot.
+     * @param bool $showAllRows Preserve the legacy all-rows detail request.
+     * @param int $visibleLimit Number of leading URL rows requested by the UI.
+     * @param bool $queueOrdered Use natural queue order for full and targeted runs.
      * @return array<string,mixed> Event preview payload.
      */
     private static function buildLogEventPreview(
@@ -934,12 +955,16 @@ final class RestController
         int $totalUrls,
         array $queueRows = [],
         array $activeQueue = [],
-        bool $showAllRows = false
+        bool $showAllRows = false,
+        int $visibleLimit = 0,
+        bool $queueOrdered = false
     ): array {
         $eventRows = self::extractLogEventRows($details);
         $progressRows = self::buildLiveProgressRows($activeQueue, $eventRows);
 
-        if ($eventRows === [] && $queueRows === [] && $progressRows === []) {
+        $hasQueueUrls = $queueOrdered
+            && (!empty($activeQueue['processed_urls']) || !empty($activeQueue['pending_urls']));
+        if ($eventRows === [] && $queueRows === [] && $progressRows === [] && !$hasQueueUrls) {
             return [
                 'event_rows' => [],
                 'event_counts' => [
@@ -1006,25 +1031,41 @@ final class RestController
             $counts['other']++;
         }
 
-        $allRows = array_merge($eventRows, $progressOnlyRows, $queuedRowsNormalized);
-        $previewCandidates = $allRows;
-        $previewRows = $allRows;
-        if (!$showAllRows && $totalUrls > self::LOG_EVENT_SMALL_RUN_MAX) {
-            $previewCandidates = array_merge($failedRows, $warmedRows, $progressOnlyRows, $queuedRowsNormalized);
-            $previewRows = array_slice(
-                $previewCandidates,
-                0,
-                self::LOG_EVENT_PREVIEW_CAP
-            );
-
-            if ($previewRows === []) {
-                $previewCandidates = $allRows;
-                $previewRows = array_slice($allRows, 0, self::LOG_EVENT_PREVIEW_CAP);
-            }
+        if ($queueOrdered && $queueRows === [] && is_array($activeQueue['pending_urls'] ?? null)) {
+            $counts['other'] += count($activeQueue['pending_urls']);
         }
 
-        $canonicalPreviewSet = $previewCandidates;
-        $totalRows = count($canonicalPreviewSet);
+        if ($queueOrdered) {
+            $rowLimit = $visibleLimit > 0
+                ? $visibleLimit
+                : (!$showAllRows && $totalUrls > self::LOG_EVENT_SMALL_RUN_MAX
+                    ? self::LOG_EVENT_PREVIEW_CAP
+                    : 0);
+            $ordered = self::orderQueueEventRows($eventRows, $progressRows, $activeQueue, $rowLimit);
+            $previewRows = $ordered['rows'];
+            $totalRows = $ordered['total'];
+        } else {
+            $allRows = array_merge($eventRows, $progressOnlyRows, $queuedRowsNormalized);
+            $previewCandidates = $allRows;
+            $previewRows = $allRows;
+            if ($visibleLimit > 0) {
+                $previewRows = array_slice($allRows, 0, $visibleLimit);
+            } elseif (!$showAllRows && $totalUrls > self::LOG_EVENT_SMALL_RUN_MAX) {
+                $previewCandidates = array_merge($failedRows, $warmedRows, $progressOnlyRows, $queuedRowsNormalized);
+                $previewRows = array_slice(
+                    $previewCandidates,
+                    0,
+                    self::LOG_EVENT_PREVIEW_CAP
+                );
+
+                if ($previewRows === []) {
+                    $previewCandidates = $allRows;
+                    $previewRows = array_slice($allRows, 0, self::LOG_EVENT_PREVIEW_CAP);
+                }
+            }
+            $totalRows = count($previewCandidates);
+        }
+
         $shownRows = count($previewRows);
         if ($shownRows > $totalRows) {
             $shownRows = $totalRows;
@@ -1038,6 +1079,111 @@ final class RestController
             'event_rows_shown' => $shownRows,
             'event_rows_overflow' => $overflowRows,
             'event_details_available' => true,
+        ];
+    }
+
+    /**
+     * Keep URL rows in the active queue's execution order. A queued
+     * URL stays in place while its result changes; persisted results take over
+     * from temporary progress rows when the batch flushes its details.
+     *
+     * @param array<int,array<string,mixed>> $eventRows Persisted results.
+     * @param array<int,array<string,mixed>> $progressRows Temporary results.
+     * @param array<string,mixed> $activeQueue Active queue snapshot.
+     * @param int $rowLimit Maximum returned rows, or zero for all rows.
+     * @return array{rows:array<int,array<string,mixed>>,total:int} Ordered rows and full count.
+     */
+    private static function orderQueueEventRows(
+        array $eventRows,
+        array $progressRows,
+        array $activeQueue,
+        int $rowLimit
+    ): array {
+        $resultsByUrl = [];
+        foreach ($eventRows as $row) {
+            $resultsByUrl[$row['url']] = $row;
+        }
+
+        $progressByUrl = [];
+        foreach ($progressRows as $row) {
+            $progressByUrl[$row['url']] = $row;
+        }
+
+        $ordered = [];
+        $seen = [];
+        $total = 0;
+        $processedUrls = is_array($activeQueue['processed_urls'] ?? null)
+            ? $activeQueue['processed_urls']
+            : [];
+        $pendingUrls = is_array($activeQueue['pending_urls'] ?? null)
+            ? $activeQueue['pending_urls']
+            : [];
+
+        foreach ($processedUrls as $url) {
+            if (!is_string($url) || $url === '' || isset($seen[$url])) {
+                continue;
+            }
+            $seen[$url] = true;
+            $total++;
+            if ($rowLimit === 0 || $total <= $rowLimit) {
+                if (isset($resultsByUrl[$url])) {
+                    $ordered[] = $resultsByUrl[$url];
+                } elseif (isset($progressByUrl[$url])) {
+                    $ordered[] = $progressByUrl[$url];
+                } else {
+                    // Keep the queue position while its result is being written.
+                    $ordered[] = self::buildQueuedEventRow($url, 'queued');
+                }
+            }
+        }
+
+        foreach ($pendingUrls as $url) {
+            if (!is_string($url) || $url === '' || isset($seen[$url])) {
+                continue;
+            }
+            $seen[$url] = true;
+            $total++;
+            if ($rowLimit === 0 || $total <= $rowLimit) {
+                $result = ($activeQueue['status'] ?? '') === 'preparing' ? 'queued_buffered' : 'queued';
+                $ordered[] = self::buildQueuedEventRow($url, $result);
+            }
+        }
+
+        // Finished runs have no active queue; persisted results retain their
+        // execution order. Also keep results no longer present in an active
+        // queue (for example a removed pagination target).
+        foreach ($eventRows as $row) {
+            $url = $row['url'];
+            if (!isset($seen[$url])) {
+                $seen[$url] = true;
+                $total++;
+                if ($rowLimit === 0 || $total <= $rowLimit) {
+                    $ordered[] = $resultsByUrl[$url];
+                }
+            }
+        }
+
+        return ['rows' => $ordered, 'total' => $total];
+    }
+
+    /**
+     * @return array<string,mixed> URL row with the same shape as live queue rows.
+     */
+    private static function buildQueuedEventRow(string $url, string $result): array
+    {
+        return [
+            'ts' => '',
+            'result' => $result,
+            'url' => esc_url_raw($url),
+            'status_code' => 0,
+            'duration_ms' => 0,
+            'error' => '',
+            'transport_used' => '',
+            'fallback_used' => false,
+            'fallback_reason' => '',
+            'brotli_attempted' => false,
+            'brotli_error' => '',
+            'brotli_skip_reason' => '',
         ];
     }
 
@@ -1190,20 +1336,7 @@ final class RestController
                 continue;
             }
 
-            $rows[] = [
-                'ts' => '',
-                'result' => $status === 'preparing' ? 'queued_buffered' : 'queued',
-                'url' => esc_url_raw($url),
-                'status_code' => 0,
-                'duration_ms' => 0,
-                'error' => '',
-                'transport_used' => '',
-                'fallback_used' => false,
-                'fallback_reason' => '',
-                'brotli_attempted' => false,
-                'brotli_error' => '',
-                'brotli_skip_reason' => '',
-            ];
+            $rows[] = self::buildQueuedEventRow($url, $status === 'preparing' ? 'queued_buffered' : 'queued');
         }
 
         return $rows;
@@ -1280,25 +1413,22 @@ final class RestController
 
         $deltaWarmed = max(0, $queueWarmedCount - $eventWarmedCount);
         $deltaFailed = max(0, $queueFailedCount - $eventFailedCount);
-        $maxRows = min(count($missingProcessedUrls), $deltaWarmed + $deltaFailed);
-
-        if ($maxRows <= 0) {
-            return [];
+        $missingCount = count($missingProcessedUrls);
+        // Counters identify individual URLs only when every unsaved result
+        // has the same outcome; neutral pagination results count as neither.
+        $result = 'processed';
+        if ($deltaWarmed === $missingCount && $deltaFailed === 0) {
+            $result = 'warmed';
+        } elseif ($deltaFailed === $missingCount && $deltaWarmed === 0) {
+            $result = 'failed';
         }
 
         $rows = [];
-        for ($i = 0; $i < $maxRows; $i++) {
-            $result = 'processed';
-            if ($deltaFailed === 0 && $deltaWarmed > 0) {
-                $result = 'warmed';
-            } elseif ($deltaWarmed === 0 && $deltaFailed > 0) {
-                $result = 'failed';
-            }
-
+        foreach ($missingProcessedUrls as $processedUrl) {
             $rows[] = [
                 'ts' => '',
                 'result' => $result,
-                'url' => esc_url_raw((string) $missingProcessedUrls[$i]),
+                'url' => esc_url_raw($processedUrl),
                 'status_code' => 0,
                 'duration_ms' => 0,
                 'error' => '',

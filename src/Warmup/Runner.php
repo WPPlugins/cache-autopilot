@@ -1120,7 +1120,11 @@ final class Runner
 
         if (!empty($intentInputs['date_archives_enabled'])) {
             $dateArchiveUrls = self::finalizePreparedUrls(
-                InvalidatorDateArchiveBridge::resolveUrls(),
+                InvalidatorDateArchiveBridge::resolveUrls(
+                    is_array($intentInputs['date_archive_levels'] ?? null)
+                        ? $intentInputs['date_archive_levels']
+                        : []
+                ),
                 $intentInputs
             );
             if ($dateArchiveUrls !== []) {

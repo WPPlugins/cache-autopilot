@@ -32,6 +32,12 @@ export const buildPostTypesPayload = (postTypeSettings, postTypeCatalogBySlug) =
             ...normalizedConfig,
             date_archives_enabled:
                 postType === "post" && !!normalizedConfig.date_archives_enabled,
+            date_archive_year_enabled:
+                postType === "post" && normalizedConfig.date_archive_year_enabled,
+            date_archive_month_enabled:
+                postType === "post" && normalizedConfig.date_archive_month_enabled,
+            date_archive_day_enabled:
+                postType === "post" && normalizedConfig.date_archive_day_enabled,
             date_archive_pagination_depth:
                 postType === "post"
                     ? normalizedConfig.date_archive_pagination_depth

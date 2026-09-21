@@ -1715,7 +1715,12 @@ final class InvalidationEngine
         if ($dateArchiveExpansionEnabled) {
             $dateArchiveUrls = DateArchiveResolver::resolveForLifecycle(
                 $previousPost,
-                $currentPostExists ? $post : null
+                $currentPostExists ? $post : null,
+                [
+                    'year' => $triggerPostTypeConfig['date_archive_year_enabled'] ?? true,
+                    'month' => $triggerPostTypeConfig['date_archive_month_enabled'] ?? true,
+                    'day' => $triggerPostTypeConfig['date_archive_day_enabled'] ?? true,
+                ]
             );
             Debug::verbose('date archive lifecycle resolution', [
                 'post_id' => $postId,

@@ -3138,6 +3138,9 @@ final class Queue
         $priorityHomeUrls = self::normalizeUrlList($priorityTargets['home_urls'] ?? []);
         $priorityPageFanoutEnabled = !empty($priorityTargets['fanout_enabled']);
         $dateArchivesEnabled = InvalidatorDateArchiveBridge::isEnabled();
+        $dateArchiveLevels = $dateArchivesEnabled && method_exists(InvalidatorDateArchiveBridge::class, 'captureLevels')
+            ? InvalidatorDateArchiveBridge::captureLevels()
+            : ['year' => true, 'month' => true, 'day' => true];
         $archivePaginationSettings = class_exists(InvalidatorArchivePaginationBridge::class)
             ? InvalidatorArchivePaginationBridge::captureSettings()
             : [];
@@ -3158,6 +3161,7 @@ final class Queue
             'priority_home_urls' => $priorityHomeUrls,
             'priority_page_fanout_enabled' => $priorityPageFanoutEnabled,
             'date_archives_enabled' => $dateArchivesEnabled,
+            'date_archive_levels' => $dateArchiveLevels,
             'archive_pagination_settings' => $archivePaginationSettings,
             'multilingual_adapter_key' => $languageAdapterKey,
             'default_language' => $defaultLanguage,
@@ -3170,7 +3174,7 @@ final class Queue
             'priority_post_type_order' => self::hashIntentValue($postTypeOrder),
             'priority_page_ids' => self::hashIntentValue($priorityPageIds),
             'priority_home_urls' => self::hashIntentValue($priorityHomeUrls),
-            'date_archives' => self::hashIntentValue($dateArchivesEnabled),
+            'date_archives' => self::hashIntentValue([$dateArchivesEnabled, $dateArchiveLevels]),
             'archive_pagination' => self::hashIntentValue($archivePaginationSettings),
             'multilingual' => self::hashIntentValue([
                 $languageAdapterKey,

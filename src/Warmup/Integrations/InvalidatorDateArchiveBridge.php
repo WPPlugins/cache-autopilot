@@ -42,21 +42,39 @@ final class InvalidatorDateArchiveBridge
     }
 
     /**
+     * Capture Posts date archive levels for an immutable full-run intent.
+     *
+     * @return array<string,bool>
+     */
+    public static function captureLevels(): array
+    {
+        $config = InvalidatorRuntime::settingsRepository()->getPostTypeConfig('post');
+        $config = is_array($config) ? $config : [];
+
+        return DateArchiveResolver::normalizeLevels([
+            'year' => $config['date_archive_year_enabled'] ?? true,
+            'month' => $config['date_archive_month_enabled'] ?? true,
+            'day' => $config['date_archive_day_enabled'] ?? true,
+        ]);
+    }
+
+    /**
      * Resolve full-warm date archive URLs from the captured enabled intent.
      *
      * The resolver rechecks permalink support at execution time, but the stored
      * setting is intentionally not reread because the full-run snapshot is immutable.
      *
+     * @param array<string,bool> $levels Captured level choices.
      * @return string[]
      */
-    public static function resolveUrls(): array
+    public static function resolveUrls(array $levels = []): array
     {
         try {
             if (!class_exists(DateArchiveResolver::class)) {
                 return [];
             }
 
-            return DateArchiveResolver::discoverPublishedUrls();
+            return DateArchiveResolver::discoverPublishedUrls($levels);
         } catch (\Throwable $throwable) {
             Debug::verbose('date archive discovery failed closed', [
                 'error' => $throwable->getMessage(),

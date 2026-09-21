@@ -16,8 +16,8 @@ final class TriggerKeyLabelMap
     private const EXACT = [
         'cache_plugin_cleared' => 'Cache plugin cleared',
         'elementor_clear_cache' => 'Elementor cache cleared',
-        'elementor_default_styles_update' => 'Elementor default styles updated',
-        'elementor_global_classes_update' => 'Elementor global classes updated',
+        'elementor_default_styles_update' => 'Default styles updated',
+        'elementor_global_classes_update' => 'Global classes updated',
         'widgets_change' => 'Widget change',
         'switch_theme' => 'Theme switched',
         'manual_settings_general' => 'Manual cache refresh',

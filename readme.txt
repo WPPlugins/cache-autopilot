@@ -4,7 +4,7 @@ Tags: cache, cache purge, preload, cache clearing, performance
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.5.2
+Stable tag: 1.5.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -220,162 +220,13 @@ Yes. Free includes filters for post changes, options, widgets/sidebars, metadata
 
 Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.
 
-= 1.5.2 =
+= 1.5.3 =
 
-*Release Date: 17th September 2026*
+*Release Date: 21th September 2026*
 
-* Enhancement: Removed the 5,000-URL limit from sitemap-based full warmups, allowing large sitemaps to be processed completely.
-* Performance: Reduced sitemap membership storage and significantly improved sitemap and warmup priority processing on large sites.
-
-= 1.5.1 =
-
-*Release Date: 14th September 2026*
-
-* [PRO] Fix: Corrected changelog and banner presentation in native “View details” for Freemius and Git Updater distributions.
-
-= 1.5.0 =
-
-*Release Date: 14th September 2026*
-
-* New: Added targeted refresh and full warmup support for native Post date archives.
-* New: Added configurable pagination support for post type, taxonomy, and date archives, including multilingual archive URLs in PRO.
-* [PRO] Enhancement: Improved the native “View details” information for Freemius and Git Updater, including descriptions, changelogs, and banners.
-* [PRO] Maintenance: Updated the Freemius SDK to 2.13.4.
-
-= 1.4.0 =
-*Release Date 10th September 2026*
-
-* New: Added cache adapters for SpeedyCache, WP Optimize, and SiteGround Speed Optimizer.
-* New: Added WP Fastest Cache adapter support, ready to activate with their upcoming URL-purge release.
-* [PRO] Fix: Ensured pages refresh when an assigned Elementor Theme Builder template is moved to Trash or permanently deleted.
-
-= 1.3.0 =
-*Release Date 8th September 2026*
-
-* Enhancement: Admin notices optimized.
-* [PRO] Enhancement: Non-Administrator users with plugin access now see the *Cache Invalidator* and *Cache Warmup* menu items under `Settings` instead of as top-level admin menu items.
-* [PRO] New: Added Elementor 4.3 support for Atomic Default Styles and Global Classes.
-* [PRO] Enhancement: Added targeted refresh support for alternate Loop Grid templates and improved Theme Builder Display Condition changes.
-* [PRO] Fix: Prevented first-time Theme Builder assignments and unrelated Elementor saves from triggering unnecessary full-site refreshes.
-
-= 1.2.1 =
-*Release Date 3rd September 2026*
-
-* Enhancement: Settings UI improvements.
-
-= 1.2.0 =
-*Release Date 2nd September 2026*
-
-* **New: WooCommerce support is now included in Free.** Product changes refresh affected product, Shop, category, and tag pages — targeted by default, with optional all-product refresh for dynamic product-page content. [Learn more about WooCommerce support](https://wpcacheautopilot.com/docs/supported-integrations/#woocommerce).
-
-* **New: Additional Singular Post Types is now included in Free.** Refresh all singular pages of selected post types when broader coverage is needed. [Learn more](https://wpcacheautopilot.com/docs/cache-invalidator/#additional-singular-post-types).
-
-= 1.1.14 =
-*Release Date 1st September 2026*
-
-* Fix: Parent category pages now refresh after category edits and updates to content in child categories.
-* Fix: Category and tag pages now warm up after URL changes without waiting for sitemap updates.
-
-= 1.1.13 =
-*Release Date 31st August 2026*
-
-* [PRO] Enhancement: Made warmup logs easier to scan with clear labels for Elementor components, templates, and global widgets.
-* Enhancement: Optimized sitemap notifications.
-
-= 1.1.12 =
-*Release Date 28th August 2026*
-
-* [PRO] Fix: Prevented unnecessary full cache refreshes when unpublished Elementor pages is published with newly created components.
-* Fix: Prevented invalid duration values from appearing in warmup run logs.
-
-= 1.1.11 =
-*Release Date 26th August 2026*
-
-* [PRO] Fix: Prevented delegated-access admin menu conflicts and kept both Cache Autopilot menus neatly together.
-* Enhancement: Improved the plugin readme for clarity and feature discovery.
-
-= 1.1.10 =
-*Release Date 22nd August 2026*
-
-* Enhancement: Polished the settings experience with clearer user search feedback and priority controls that follow the selected WordPress admin color scheme.
-* Fix: Made warmup transport diagnostics clearer and more accurate about browser-profile requests and standard fallbacks.
-* [PRO] Fix: Prevented Elementor autosaves from triggering premature cache refreshes.
-
-= 1.1.9 =
-*Release Date 14th August 2026*
-
-* [PRO] Enhancement: Preserved the active WPML language after multilingual form changes.
-* Enhancement: Updated WordPress compatibility to 7.1.
-* Fix: Ensured shared block theme changes refresh all affected pages when template usage cannot be resolved completely.
-
-= 1.1.8 =
-*Release Date 13th August 2026*
-
-* Enhancement: Warmup diagnostics are now cleaner, easier to understand, and more precise about browser-profile performance and fallbacks.
-* [PRO] Enhancement: Priority pages and Home now start multilingual full refreshes in the right order across configured languages.
-* Enhancement: Improved settings navigation and made priority-page choices easier to refresh reliably.
-
-= 1.1.7 =
-*Release Date 12th August 2026*
-
-* Enhancement: Improved targeted Brotli cache warming compatibility by routing browser-profile requests through the WordPress HTTP API.
-* Enhancement: Full cache refreshes now begin rebuilding pages promptly after manual actions and automated updates.
-
-= 1.1.6 =
-*Release Date 29th July 2026*
-
-* Improvement: Added a dedicated, lightweight kick for new warmup runs on sites using server cron, without triggering unrelated WordPress cron tasks.
-
-= 1.1.5 =
-*Release Date 28th July 2026*
-
-* Fix: Prevented overlapping warmup runs from becoming stuck while preparing after concurrent plugin or theme updates.
-
-= 1.1.4 =
-*Release Date 27th July 2026*
-
-* Fix: Improved targeted warmup coordination for late-arriving URLs and concurrent multilingual invalidations.
-* [PRO] Fix: Resolved WPML post type archive URLs in their target-language context.
-* [PRO] Fix: Made targeted run labels distinguish distinct content changes from related multilingual emissions.
-* Enhancement: Improved warmup log clarity and status presentation.
-
-= 1.1.3 =
-*Release Date 7th July 2026*
-
-* Enhancement: Release workflow optimizations.
-
-= 1.1.2 =
-*Release Date 6th July 2026*
-
-* Security: Hardened trusted cache-clear handling and plugin access checks.
-* Fix: Improved support-log protection, cron loopbacks, and internal storage prefixes.
-* Fix: Resolved remaining Plugin Check naming warnings for legacy plugin constants.
-
-= 1.1.1 =
-*Release Date 25th June 2026*
-
-* Fix: Preserved settings when deleting Free or PRO while the other edition remains installed.
-
-= 1.1.0 =
-*Release Date 23nd June 2026*
-
-* Fix: Improved WordPress.org compatibility for plugin prefixes, admin notices, diagnostics data, and cache purge permissions.
-
-= 1.0.2 =
-*Release Date 19th June 2026*
-
-* [PRO] Fix: Improved Plugin Check compatibility for PRO integrations.
-
-= 1.0.1 =
-*Release Date 19th June 2026*
-
-* Enhancement: Admin notification optimized for first installs.
-
-= 1.0.0 =
-*Release Date 18th June 2026*
-
-* Initial public release of Cache Autopilot after extended production use on real WordPress sites, including large installations with more than 1,200 pages.
-* Added Free/PRO-ready internal structure while keeping the free plugin fully functional on its own.
-* Preserved historical changelogs for the former two separate plugins [Cache Invalidator](https://ekesto.github.io/cache-autopilot-site/docs/changelog/cache-invalidator/) and [Cache Warmup](https://ekesto.github.io/cache-autopilot-site/docs/changelog/cache-warmup/).
+* Enhancement: Follow URL progress in the Warmup log as a run unfolds. Expanded details stay open and update as URLs are warmed.
+* Enhancement: Added selectable Year, Month, and Day levels for native Post date archives to reduce unnecessary warmup requests.
+* Enhancement: Reduced the WordPress.org readme size by keeping only the latest release notes and linking to the full changelog.
+* [PRO] Fix: Generally increased the time input field width of *Timed Invalidation* due to Firefox's native clock icon that was introduced in a recent version.
 
 [View the full changelog](https://ekesto.github.io/cache-autopilot-site/docs/changelog/cache-autopilot/)

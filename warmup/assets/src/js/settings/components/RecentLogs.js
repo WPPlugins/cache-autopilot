@@ -79,6 +79,11 @@ export default function RecentLogs({
     const [loadingRemaining, setLoadingRemaining] = useState(false);
     const [loadRemainingError, setLoadRemainingError] = useState("");
     const [expandedLogId, setExpandedLogId] = useState(null);
+    const [detailView, setDetailView] = useState({
+        logId: null,
+        visibleLimit: 0,
+        loadedLogDetails: null,
+    });
     const logsTotal = parseNonNegativeInt(logsMeta?.logsTotal, logs.length);
     const logsShown = parseNonNegativeInt(logsMeta?.logsShown, logs.length);
     const logsOverflow = parseNonNegativeInt(
@@ -181,6 +186,9 @@ export default function RecentLogs({
 
     const toggleExpanded = (logId) => {
         setExpandedLogId((current) => (current === logId ? null : logId));
+        setDetailView((current) => current.logId === logId
+            ? current
+            : { logId, visibleLimit: 0, loadedLogDetails: null });
     };
 
     return (
@@ -366,6 +374,8 @@ export default function RecentLogs({
                                                                 detailsId={
                                                                     detailsId
                                                                 }
+                                                                detailView={detailView.logId === logId ? detailView : null}
+                                                                setDetailView={setDetailView}
                                                             />
                                                         </td>
                                                     </tr>

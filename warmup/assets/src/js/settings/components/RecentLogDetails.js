@@ -10,6 +10,9 @@ import {
 } from "../utils/fallbackReason";
 
 const COPY_ICON = copySmall || copy;
+const DETAILS_PAGE_SIZE = 200;
+const DETAILS_REFRESH_MS = 2000;
+const TERMINAL_STATUSES = new Set(["finished", "failed", "restarted", "stopped", "stale"]);
 
 const parseIntOrZero = (value) => {
     const parsed = Number(value);
@@ -56,6 +59,10 @@ const formatResultLabel = (result) => {
 
     if (normalized === "failed") {
         return __("Failed", "cache-autopilot");
+    }
+
+    if (normalized === "processed") {
+        return __("Processed", "cache-autopilot");
     }
 
     if (normalized === "queued" || normalized.startsWith("queued_")) {
@@ -230,15 +237,19 @@ const copyTextToClipboard = async (text) => {
     return copied;
 };
 
-export default function RecentLogDetails({ log, detailsId }) {
+export default function RecentLogDetails({ log, detailsId, detailView, setDetailView }) {
     const logKey = log?.id ?? "log";
     const [copyLockMap, setCopyLockMap] = useState({});
     const copyTimersRef = useRef({});
-    const [loadedLogDetails, setLoadedLogDetails] = useState(null);
+    const visibleLimit = detailView?.visibleLimit ?? 0;
+    const loadedLogDetails = detailView?.loadedLogDetails ?? null;
     const [loadingAllRows, setLoadingAllRows] = useState(false);
     const [loadAllError, setLoadAllError] = useState("");
+    const [retryCount, setRetryCount] = useState(0);
 
-    const activeLog = loadedLogDetails || log;
+    const activeLog = visibleLimit > 0 && String(loadedLogDetails?.id) === String(log?.id)
+        ? loadedLogDetails
+        : log;
     const eventRows = getEventRows(activeLog);
     const detailsAvailable = Boolean(activeLog?.event_details_available) || eventRows.length > 0;
     const eventRowsTotal = parseIntOrZero(activeLog?.event_rows_total) || eventRows.length;
@@ -260,10 +271,62 @@ export default function RecentLogDetails({ log, detailsId }) {
     }, []);
 
     useEffect(() => {
-        setLoadedLogDetails(null);
-        setLoadAllError("");
-        setLoadingAllRows(false);
-    }, [log?.id, log?.event_rows_total, log?.event_rows_shown, log?.status]);
+        if (visibleLimit < 1) {
+            return undefined;
+        }
+
+        const logId = parseIntOrZero(log?.id);
+        if (logId < 1) {
+            return undefined;
+        }
+
+        let cancelled = false;
+        let inFlight = false;
+        let intervalId;
+        const refreshDetails = async () => {
+            if (cancelled || inFlight) {
+                return;
+            }
+
+            inFlight = true;
+            try {
+                const response = await apiFetch({
+                    path: `/ekesto-cache-warmup/v1/logs/${logId}/details?limit=${visibleLimit}`,
+                });
+                const detailsLog = response?.log;
+                if (!detailsLog || typeof detailsLog !== "object") {
+                    throw new Error(__("Failed to load URL entries.", "cache-autopilot"));
+                }
+
+                if (!cancelled) {
+                    setDetailView((current) => current.logId === logKey
+                        ? { ...current, loadedLogDetails: detailsLog }
+                        : current);
+                    setLoadAllError("");
+                    if (TERMINAL_STATUSES.has(detailsLog.status)) {
+                        window.clearInterval(intervalId);
+                    }
+                }
+            } catch (error) {
+                if (!cancelled) {
+                    setLoadAllError(error?.message || __("Failed to load URL entries.", "cache-autopilot"));
+                }
+            } finally {
+                inFlight = false;
+                if (!cancelled) {
+                    setLoadingAllRows(false);
+                }
+            }
+        };
+
+        refreshDetails();
+        intervalId = window.setInterval(refreshDetails, DETAILS_REFRESH_MS);
+
+        return () => {
+            cancelled = true;
+            window.clearInterval(intervalId);
+        };
+    }, [logKey, visibleLimit, retryCount, setDetailView]);
 
     const releaseCopyLock = (rowKey) => {
         setCopyLockMap((current) => {
@@ -318,7 +381,7 @@ export default function RecentLogDetails({ log, detailsId }) {
         window.open(url, "_blank", "noopener,noreferrer");
     };
 
-    const handleLoadAllRows = async () => {
+    const handleLoadAllRows = () => {
         const logId = parseIntOrZero(log?.id);
         if (loadingAllRows || logId < 1 || eventRowsOverflow < 1) {
             return;
@@ -326,22 +389,16 @@ export default function RecentLogDetails({ log, detailsId }) {
 
         setLoadingAllRows(true);
         setLoadAllError("");
-
-        try {
-            const response = await apiFetch({
-                path: `/ekesto-cache-warmup/v1/logs/${logId}/details?all=1`,
-            });
-            const detailsLog = response?.log;
-            if (!detailsLog || typeof detailsLog !== "object") {
-                throw new Error(__("Failed to load all entries.", "cache-autopilot"));
-            }
-
-            setLoadedLogDetails(detailsLog);
-        } catch (error) {
-            setLoadAllError(error?.message || __("Failed to load all entries.", "cache-autopilot"));
-        } finally {
-            setLoadingAllRows(false);
+        if (loadAllError !== "" && visibleLimit > 0) {
+            setRetryCount((current) => current + 1);
+            return;
         }
+
+        const nextLimit = (visibleLimit > 0 ? visibleLimit : eventRowsShown)
+            + Math.min(DETAILS_PAGE_SIZE, eventRowsOverflow);
+        setDetailView((current) => current.logId === logKey
+            ? { ...current, visibleLimit: nextLimit }
+            : current);
     };
 
     return (
@@ -448,7 +505,7 @@ export default function RecentLogDetails({ log, detailsId }) {
                             {sprintf(
                                 /* translators: %d: Number of URLs warmed so far. */
                                 __(
-                                    "%d URLs warmed so far. Full URL list appears when this run finishes.",
+                                    "%d URLs warmed so far.",
                                     "cache-autopilot",
                                 ),
                                 warmedUrls,
@@ -473,20 +530,22 @@ export default function RecentLogDetails({ log, detailsId }) {
                             )}
                         </p>
                     ) : null}
-                    {eventRowsOverflow > 0 ? (
+                    {eventRowsOverflow > 0 || loadAllError ? (
                         <div className='ecw-log-table__details-load-actions'>
-                            <Button
-                                variant='secondary'
-                                onClick={handleLoadAllRows}
-                                isBusy={loadingAllRows}
-                                disabled={loadingAllRows}
-                            >
-                                {sprintf(
-                                    /* translators: %d: Number of remaining URLs. */
-                                    __("Load remaining %d URLs", "cache-autopilot"),
-                                    eventRowsOverflow,
-                                )}
-                            </Button>
+                            {eventRowsOverflow > 0 ? (
+                                <Button
+                                    variant='secondary'
+                                    onClick={handleLoadAllRows}
+                                    isBusy={loadingAllRows}
+                                    disabled={loadingAllRows}
+                                >
+                                    {sprintf(
+                                        /* translators: %d: Number of URL rows loaded by this click. */
+                                        __("Load next %d URLs", "cache-autopilot"),
+                                        Math.min(DETAILS_PAGE_SIZE, eventRowsOverflow),
+                                    )}
+                                </Button>
+                            ) : null}
                             {loadAllError ? (
                                 <Notice
                                     status='error'

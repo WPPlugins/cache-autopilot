@@ -23,9 +23,10 @@ final class DateArchiveResolver
      *
      * @param \WP_Post|null $previousPost Post state before the change.
      * @param \WP_Post|null $currentPost  Post state after the change.
+     * @param array<string,bool> $levels Enabled year, month, and day levels.
      * @return string[]
      */
-    public static function resolveForLifecycle(?\WP_Post $previousPost, ?\WP_Post $currentPost): array
+    public static function resolveForLifecycle(?\WP_Post $previousPost, ?\WP_Post $currentPost, array $levels = []): array
     {
         if (!self::supportsCurrentPermalinks()) {
             return [];
@@ -41,7 +42,7 @@ final class DateArchiveResolver
                 continue;
             }
 
-            $urls = array_merge($urls, self::resolveForDate((string) $post->post_date));
+            $urls = array_merge($urls, self::resolveForDate((string) $post->post_date, $levels));
         }
 
         return self::normalizeUrls($urls);
@@ -50,11 +51,12 @@ final class DateArchiveResolver
     /**
      * Discover every native date archive represented by published Posts.
      *
+     * @param array<string,bool> $levels Enabled year, month, and day levels.
      * @return string[]
      */
-    public static function discoverPublishedUrls(): array
+    public static function discoverPublishedUrls(array $levels = []): array
     {
-        if (!self::supportsCurrentPermalinks()) {
+        if (!self::supportsCurrentPermalinks() || !in_array(true, self::normalizeLevels($levels), true)) {
             return [];
         }
 
@@ -80,7 +82,7 @@ final class DateArchiveResolver
 
         $urls = [];
         foreach ($dates as $date) {
-            $urls = array_merge($urls, self::resolveForDate((string) $date));
+            $urls = array_merge($urls, self::resolveForDate((string) $date, $levels));
         }
 
         return self::normalizeUrls($urls);
@@ -90,9 +92,10 @@ final class DateArchiveResolver
      * Resolve year, month, and day archive URLs from a local WordPress post date.
      *
      * @param string $postDate WordPress post_date value.
+     * @param array<string,bool> $levels Enabled year, month, and day levels.
      * @return string[]
      */
-    public static function resolveForDate(string $postDate): array
+    public static function resolveForDate(string $postDate, array $levels = []): array
     {
         if (!self::supportsCurrentPermalinks()) {
             return [];
@@ -109,11 +112,34 @@ final class DateArchiveResolver
             return [];
         }
 
-        return self::normalizeUrls([
-            get_year_link($year),
-            get_month_link($year, $month),
-            get_day_link($year, $month, $day),
-        ]);
+        $levels = self::normalizeLevels($levels);
+        $urls = [];
+        if ($levels['year']) {
+            $urls[] = get_year_link($year);
+        }
+        if ($levels['month']) {
+            $urls[] = get_month_link($year, $month);
+        }
+        if ($levels['day']) {
+            $urls[] = get_day_link($year, $month, $day);
+        }
+
+        return self::normalizeUrls($urls);
+    }
+
+    /**
+     * Default absent levels to the legacy all-level behavior.
+     *
+     * @param array<string,mixed> $levels Captured level choices.
+     * @return array<string,bool>
+     */
+    public static function normalizeLevels(array $levels): array
+    {
+        return [
+            'year' => ($levels['year'] ?? true) === true,
+            'month' => ($levels['month'] ?? true) === true,
+            'day' => ($levels['day'] ?? true) === true,
+        ];
     }
 
     /**

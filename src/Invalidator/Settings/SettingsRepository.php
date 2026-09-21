@@ -146,6 +146,12 @@ final class SettingsRepository
             'post_type_archive_pagination_depth' => $this->normalizePaginationDepth($normalizedRaw['post_type_archive_pagination_depth'] ?? null),
             'date_archives_enabled' => $postType === 'post'
                 && $this->strictBoolFromMap($normalizedRaw, 'date_archives_enabled', false),
+            'date_archive_year_enabled' => $postType === 'post'
+                && $this->strictBoolFromMap($normalizedRaw, 'date_archive_year_enabled', true),
+            'date_archive_month_enabled' => $postType === 'post'
+                && $this->strictBoolFromMap($normalizedRaw, 'date_archive_month_enabled', true),
+            'date_archive_day_enabled' => $postType === 'post'
+                && $this->strictBoolFromMap($normalizedRaw, 'date_archive_day_enabled', true),
             'date_archive_pagination_depth' => $postType === 'post'
                 ? $this->normalizePaginationDepth($normalizedRaw['date_archive_pagination_depth'] ?? null)
                 : null,

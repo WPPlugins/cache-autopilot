@@ -270,6 +270,12 @@ final class SettingsSanitizer
                 'post_type_archive_pagination_depth' => $this->sanitizePaginationDepth($normalizedConfig['post_type_archive_pagination_depth'] ?? null),
                 'date_archives_enabled' => $postType === 'post'
                     && $this->strictBoolFromMap($normalizedConfig, 'date_archives_enabled', false),
+                'date_archive_year_enabled' => $postType === 'post'
+                    && $this->strictBoolFromMap($normalizedConfig, 'date_archive_year_enabled', true),
+                'date_archive_month_enabled' => $postType === 'post'
+                    && $this->strictBoolFromMap($normalizedConfig, 'date_archive_month_enabled', true),
+                'date_archive_day_enabled' => $postType === 'post'
+                    && $this->strictBoolFromMap($normalizedConfig, 'date_archive_day_enabled', true),
                 'date_archive_pagination_depth' => $postType === 'post'
                     ? $this->sanitizePaginationDepth($normalizedConfig['date_archive_pagination_depth'] ?? null)
                     : null,

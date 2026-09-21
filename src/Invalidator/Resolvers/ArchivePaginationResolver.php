@@ -74,6 +74,11 @@ final class ArchivePaginationResolver
                     $config['taxonomy_archive_pagination_depth'] ?? null
                 ),
                 'date_archives_enabled' => $postType === 'post' && !empty($config['date_archives_enabled']),
+                'date_archive_levels' => [
+                    'year' => $config['date_archive_year_enabled'] ?? true,
+                    'month' => $config['date_archive_month_enabled'] ?? true,
+                    'day' => $config['date_archive_day_enabled'] ?? true,
+                ],
                 'date_archive_pagination_depth' => $postType === 'post'
                     ? self::normalizeDepth($config['date_archive_pagination_depth'] ?? null)
                     : null,
@@ -139,7 +144,10 @@ final class ArchivePaginationResolver
 
             $dateDepth = self::normalizeDepth($config['date_archive_pagination_depth'] ?? null);
             if ($postType === 'post' && !empty($config['date_archives_enabled']) && $dateDepth !== null) {
-                foreach (DateArchiveResolver::discoverPublishedUrls() as $archiveUrl) {
+                $levels = is_array($config['date_archive_levels'] ?? null)
+                    ? $config['date_archive_levels']
+                    : [];
+                foreach (DateArchiveResolver::discoverPublishedUrls($levels) as $archiveUrl) {
                     $targets[] = [
                         'kind' => 'date',
                         'archive_url' => $archiveUrl,

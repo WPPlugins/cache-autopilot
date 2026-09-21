@@ -52,6 +52,10 @@ export default function PostTypeTab({
 }) {
     const isFullFlushMode = isFullFlushTargetMode(settings.target_mode);
     const isNonPublic = !!postType && !postType.public;
+    const hasDateArchiveLevel =
+        settings.date_archive_year_enabled !== false ||
+        settings.date_archive_month_enabled !== false ||
+        settings.date_archive_day_enabled !== false;
     const selectedRelationships = Array.isArray(settings.relationships)
         ? settings.relationships
         : [];
@@ -326,7 +330,7 @@ export default function PostTypeTab({
                     <NextToggleControl
                         label={__("Refresh date archives", "cache-autopilot")}
                         help={__(
-                            "Refresh affected year, month, and day archives when Posts change and include them in full warmups.",
+                            "Refresh selected date archive levels when Posts change and include them in full warmups.",
                             "cache-autopilot",
                         )}
                         checked={!!settings.date_archives_enabled}
@@ -342,51 +346,115 @@ export default function PostTypeTab({
                     {!!settings.date_archives_enabled &&
                         DATE_ARCHIVES_SUPPORTED && (
                             <>
-                                <NextToggleControl
-                                    label={__(
-                                        "Include paginated pages",
+                                <div className='ekesto-custom-label'>
+                                    {__(
+                                        "Date archive levels",
                                         "cache-autopilot",
                                     )}
-                                    help={__(
-                                        "Refresh additional paginated archive pages.",
-                                        "cache-autopilot",
-                                    )}
-                                    checked={
-                                        settings.date_archive_pagination_depth !==
-                                        null
-                                    }
-                                    onChange={(value) =>
-                                        onUpdate({
-                                            ...settings,
-                                            date_archive_pagination_depth: value
-                                                ? 2
-                                                : null,
-                                        })
-                                    }
-                                />
+                                </div>
+                                {[
+                                    [
+                                        "date_archive_year_enabled",
+                                        __("Year", "cache-autopilot"),
+                                    ],
+                                    [
+                                        "date_archive_month_enabled",
+                                        __("Month", "cache-autopilot"),
+                                    ],
+                                    [
+                                        "date_archive_day_enabled",
+                                        __("Day", "cache-autopilot"),
+                                    ],
+                                ].map(([key, label]) => (
+                                    <NextToggleControl
+                                        key={key}
+                                        label={label}
+                                        checked={settings[key] !== false}
+                                        onChange={(value) =>
+                                            onUpdate({
+                                                ...settings,
+                                                [key]: !!value,
+                                            })
+                                        }
+                                    />
+                                ))}
+                            </>
+                        )}
 
-                                {settings.date_archive_pagination_depth !==
-                                    null && (
-                                    <NextNumberControl
-                                        className='ekesto-number-control'
+                    {!!settings.date_archives_enabled &&
+                        !hasDateArchiveLevel && (
+                            <Notice status='warning' isDismissible={false}>
+                                <strong>
+                                    {__(
+                                        "No date archive levels selected.",
+                                        "cache-autopilot",
+                                    )}
+                                </strong>
+                                <div>
+                                    {__(
+                                        "Select at least one level to refresh date archives.",
+                                        "cache-autopilot",
+                                    )}
+                                </div>
+                            </Notice>
+                        )}
+
+                    {!!settings.date_archives_enabled &&
+                        DATE_ARCHIVES_SUPPORTED && (
+                            <>
+                                {hasDateArchiveLevel && (
+                                    <div className='ekesto-custom-label'>
+                                        {__("Pagination", "cache-autopilot")}
+                                    </div>
+                                )}
+
+                                {hasDateArchiveLevel && (
+                                    <NextToggleControl
                                         label={__(
-                                            "Pagination depth",
+                                            "Include paginated pages",
                                             "cache-autopilot",
                                         )}
-                                        value={
-                                            settings.date_archive_pagination_depth
+                                        help={__(
+                                            "Refresh additional paginated archive pages.",
+                                            "cache-autopilot",
+                                        )}
+                                        checked={
+                                            settings.date_archive_pagination_depth !==
+                                            null
                                         }
-                                        min={1}
-                                        max={10}
                                         onChange={(value) =>
                                             onUpdate({
                                                 ...settings,
                                                 date_archive_pagination_depth:
-                                                    Number(value),
+                                                    value ? 2 : null,
                                             })
                                         }
                                     />
                                 )}
+
+                                {hasDateArchiveLevel &&
+                                    settings.date_archive_pagination_depth !==
+                                        null && (
+                                        <NextNumberControl
+                                            className='ekesto-number-control'
+                                            label={__(
+                                                "Depth",
+                                                "cache-autopilot",
+                                            )}
+                                            value={
+                                                settings.date_archive_pagination_depth
+                                            }
+                                            min={1}
+                                            max={10}
+                                            onChange={(value) =>
+                                                onUpdate({
+                                                    ...settings,
+                                                    date_archive_pagination_depth:
+                                                        Number(value),
+                                                })
+                                            }
+                                        />
+                                    )}
                             </>
                         )}
 
