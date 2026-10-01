@@ -8,6 +8,7 @@ use Ekesto\CacheInvalidator\InvalidatorRuntime;
 use Ekesto\CacheInvalidator\Integrations\Builders\BuilderDetector;
 use Ekesto\CacheInvalidator\Integrations\Caching\AdapterManager;
 use Ekesto\CacheInvalidator\Integrations\Caching\CacheAdapterInterface;
+use Ekesto\CacheInvalidator\Integrations\Caching\LiteSpeedHttpPurgeDelivery;
 use Ekesto\CacheInvalidator\ContentVisibility;
 use Ekesto\CacheInvalidator\Integrations\Multilingual\CurrentLanguageResolverInterface;
 use Ekesto\CacheInvalidator\Integrations\Multilingual\FanoutPolicy;
@@ -1331,6 +1332,13 @@ final class InvalidationEngine
             $fanoutLanguages
         ))));
 
+        if (LiteSpeedHttpPurgeDelivery::supportsPreparedDelivery($adapter)) {
+            $delivery = LiteSpeedHttpPurgeDelivery::deliverPostIds($postIds, $languages);
+            return !empty($delivery['confirmed']) && is_array($delivery['post_urls'] ?? null)
+                ? $delivery['post_urls']
+                : [];
+        }
+
         if ($resolver !== null && $languages !== []) {
             return self::purgePostIdsByLanguage($postIds, $adapter, $resolver, $languages);
         }
@@ -1416,6 +1424,70 @@ final class InvalidationEngine
         }
 
         return array_values(array_unique(array_filter($purgedUrls)));
+    }
+
+    /**
+     * Resolve translated IDs and URLs without invoking cache hooks. Ordering matches native ID dedupe.
+     *
+     * @param int[] $postIds Post ids.
+     * @param LanguageResolverInterface|null $resolver Resolver.
+     * @param string[] $languages Languages.
+     * @return array<string,mixed> Result.
+     */
+    public static function preparePostTargets(array $postIds, ?LanguageResolverInterface $resolver, array $languages): array
+    {
+        $postIds = array_values(array_unique(array_filter(array_map('absint', $postIds))));
+        $languages = array_values(array_unique(array_filter(array_map(static fn($language): string => trim((string) $language), $languages))));
+        $operations = [];
+        $urls = [];
+        $seen = [];
+        if ($resolver === null || $languages === []) {
+            foreach ($postIds as $postId) {
+                if ($resolver !== null && !get_post_type($postId)) {
+                    continue;
+                }
+                $operations[] = ['kind' => 'post', 'post_id' => $postId, 'language' => null];
+                $url = self::resolvePreciseEmissionUrlForPostId($postId);
+                if ($url !== '') {
+                    $urls[] = $url;
+                }
+            }
+            return ['operations' => $operations, 'post_urls' => array_values(array_unique($urls))];
+        }
+        $postTypes = [];
+        foreach ($postIds as $postId) {
+            $type = get_post_type($postId);
+            if (is_string($type) && $type !== '') {
+                $postTypes[$postId] = $type;
+            }
+        }
+        $model = ResolverContext::getResolverModel($resolver);
+        $previousLanguage = $resolver instanceof CurrentLanguageResolverInterface ? $resolver->getCurrentLanguage() : null;
+        try {
+            foreach ($languages as $language) {
+                $resolver->switchLanguage($language);
+                foreach ($postTypes as $postId => $type) {
+                    $translatedId = $resolver->mapObjectId($postId, $type, $language);
+                    if ($translatedId === null && $model === ResolverMetadataInterface::MODEL_URL) {
+                        $translatedId = $postId;
+                    }
+                    if ($translatedId === null) {
+                        continue;
+                    }
+                    if (!isset($seen[$translatedId])) {
+                        $seen[$translatedId] = true;
+                        $operations[] = ['kind' => 'post', 'post_id' => (int) $translatedId, 'language' => $language];
+                    }
+                    $url = self::resolvePreciseEmissionUrlForPostId((int) $translatedId);
+                    if ($url !== '') {
+                        $urls[] = $resolver->mapPermalink($url, $language);
+                    }
+                }
+            }
+        } finally {
+            $resolver->switchLanguage($previousLanguage);
+        }
+        return ['operations' => $operations, 'post_urls' => array_values(array_unique(array_filter($urls)))];
     }
 
     /**
@@ -1561,7 +1633,7 @@ final class InvalidationEngine
             if ($targetMode === 'all') {
                 $targetPostIds = array_merge(
                     $targetPostIds,
-                    $settingsRepository->getEffectivePostTypeTargetPageIds($configuredPostType)
+                    $settingsRepository->getEffectivePostTypeTargetPageIds($configuredPostType, $triggerLanguage)
                 );
             }
         }
@@ -1800,7 +1872,8 @@ final class InvalidationEngine
             $targetPostIds = self::applyFlatPostTypeExpansion(
                 $targetPostIds,
                 $enabledConfiguredPostTypes,
-                $settingsRepository
+                $settingsRepository,
+                $triggerLanguage
             );
         }
 
@@ -1964,7 +2037,7 @@ final class InvalidationEngine
 
         $eciPurgeStart = microtime(true);
 
-        $result = PurgeCoordinator::purgeTargets(
+        $result = PurgeCoordinator::prepareTargets(
             $targetPostIds,
             $urlTargets,
             $adapter,
@@ -1981,8 +2054,8 @@ final class InvalidationEngine
                 'post_type'         => $postType,
                 'reason'            => $reason,
                 'duration_ms'       => $eciPurgeDurationMs,
-                'emitted_url_count' => is_array($result['emitted_urls'] ?? null)
-                    ? count($result['emitted_urls'])
+                'emitted_url_count' => is_array($result['candidate_emission_urls'] ?? $result['emitted_urls'] ?? null)
+                    ? count(($result['candidate_emission_urls'] ?? $result['emitted_urls']))
                     : 0,
                 'post_ids_purged'   => is_array($result['post_ids'] ?? null)
                     ? count($result['post_ids'])
@@ -1993,7 +2066,7 @@ final class InvalidationEngine
             ]);
         }
 
-        $purgedUrls = TrustDecider::normalizeUrls((array) ($result['emitted_urls'] ?? []));
+        $purgedUrls = TrustDecider::normalizeUrls((array) ($result['candidate_emission_urls'] ?? $result['emitted_urls'] ?? []));
         $purgedUrlsDirectly = $result['purged_urls_directly'] ?? [];
         $purgeSkippedUrls = $result['purge_skipped_urls'] ?? [];
         if (empty($purgedUrls)) {
@@ -2187,6 +2260,19 @@ final class InvalidationEngine
 
         $splitActive = !empty($asyncDecision['should_schedule']) && !empty($asyncUrls);
 
+        if (!empty($result['delivery_pending'])) {
+            // Preserve each partition's trust, but deliver already-resolved LiteSpeed work as one job.
+            $completionTrusted = $splitActive
+                ? array_values(array_unique(array_merge($syncTrustedUrls, TrustDecider::intersectWithUrls($purgedPaginationUrls, $asyncUrls))))
+                : (array) ($context['trusted_urls'] ?? []);
+            $completion = EmissionBuilder::build($completionTrusted, $purgedUrls);
+            $context['trusted_urls'] = $completion['trusted_urls'];
+            $context['pagination_urls'] = $purgedPaginationUrls;
+            $context['split_mode'] = 'delivery_completion';
+            PurgeCoordinator::submitPrepared($result, $completion['urls'], $context);
+            return;
+        }
+
         if ($splitActive) {
             $syncContext = array_merge($context, [
                 'trusted_urls' => $syncTrustedUrls,
@@ -2258,7 +2344,7 @@ final class InvalidationEngine
         $context['trusted_urls'] = $emissionPayload['trusted_urls'];
 
         Debug::info(sprintf(
-            'invalidation emitted: reason=%s host_post_types=%d urls=%d direct_url_purges=%d skipped_url_purges=%d',
+            'invalidation prepared: reason=%s host_post_types=%d urls=%d direct_url_purges=%d skipped_url_purges=%d',
             $reason,
             count($enabledConfiguredPostTypes),
             count($emissionPayload['urls']),
@@ -2267,7 +2353,7 @@ final class InvalidationEngine
         ));
 
         /** Emit canonical invalidation payload via shared helper boundary. */
-        EmissionHelper::emit($emissionPayload['urls'], $context);
+        PurgeCoordinator::submitPrepared($result, $emissionPayload['urls'], $context);
     }
 
     /**
@@ -2579,12 +2665,14 @@ final class InvalidationEngine
      * @param int[]                    $targetPostIds Base target post IDs.
      * @param string[]                 $enabledConfiguredPostTypes Enabled configs in this pass.
      * @param \Ekesto\CacheInvalidator\Settings\SettingsRepository $settingsRepository Settings repository.
+     * @param string|null $triggerLanguage Captured trigger language.
      * @return int[]
      */
     private static function applyFlatPostTypeExpansion(
         array $targetPostIds,
         array $enabledConfiguredPostTypes,
-        \Ekesto\CacheInvalidator\Settings\SettingsRepository $settingsRepository
+        \Ekesto\CacheInvalidator\Settings\SettingsRepository $settingsRepository,
+        ?string $triggerLanguage = null
     ): array {
         $targetPostIds = ContentVisibility::normalizePostIds($targetPostIds);
 
@@ -2598,7 +2686,7 @@ final class InvalidationEngine
             $settingsRepository
         );
 
-        return PostTypeExpansionResolver::expandTargetPostIds($targetPostIds, $expandPostTypes);
+        return PostTypeExpansionResolver::expandTargetPostIds($targetPostIds, $expandPostTypes, $triggerLanguage);
     }
 
     /**
@@ -3396,7 +3484,7 @@ final class InvalidationEngine
             return;
         }
 
-        $result = PurgeCoordinator::purgeTargets(
+        $result = PurgeCoordinator::prepareTargets(
             $resolvedPostIds,
             $resolvedUrls,
             $adapter,
@@ -3415,7 +3503,7 @@ final class InvalidationEngine
                 'fallback_reason' => '',
             ]
         );
-        $purgedUrls = ContentVisibility::normalizeUrls((array) ($result['emitted_urls'] ?? []));
+        $purgedUrls = ContentVisibility::normalizeUrls((array) ($result['candidate_emission_urls'] ?? $result['emitted_urls'] ?? []));
 
         if (empty($purgedUrls)) {
             Debug::log(sprintf(
@@ -3475,13 +3563,14 @@ final class InvalidationEngine
             'hook_name' => current_filter(),
             'reason' => $reason,
             'dedupe_decisions' => [],
-            'invalidation_emitted' => true,
-            'emitted_url_count' => count($emissionPayload['urls']),
+            'invalidation_emitted' => empty($result['delivery_pending']),
+            'delivery_pending' => !empty($result['delivery_pending']),
+            'emitted_url_count' => !empty($result['delivery_pending']) ? 0 : count($emissionPayload['urls']),
             'structural_claimed' => ContentVisibility::isStructuralPostType($postType),
             'generic_lifecycle_must_stop' => ContentVisibility::isStructuralPostType($postType),
         ]);
 
-        EmissionHelper::emit($emissionPayload['urls'], $context);
+        PurgeCoordinator::submitPrepared($result, $emissionPayload['urls'], $context);
     }
 
     /**

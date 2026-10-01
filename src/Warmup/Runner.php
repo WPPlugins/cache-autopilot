@@ -81,7 +81,9 @@ final class Runner
             return;
         }
 
-        $stateBeforeGate = Queue::get();
+        $stateBeforeGate = $expectedRunId !== ''
+            ? Queue::getAuthoritativeState()
+            : Queue::get();
         $hasActiveQueue = Queue::hasActiveRun($stateBeforeGate);
 
         if ($expectedRunId !== '' && (string) ($stateBeforeGate['run_id'] ?? '') !== $expectedRunId) {
@@ -142,7 +144,9 @@ final class Runner
         $lockToken = $lock['token'];
 
         try {
-            $state = Queue::get();
+            $state = $expectedRunId !== ''
+                ? Queue::getAuthoritativeState()
+                : Queue::get();
             if ($expectedRunId !== '' && (string) ($state['run_id'] ?? '') !== $expectedRunId) {
                 Debug::log('Runner skipped superseded immediate kick', [
                     'expected_run_id' => $expectedRunId,
@@ -408,7 +412,12 @@ final class Runner
         }
 
         $pendingPriorityUrls = Queue::getPreparingPendingUrls($freshState);
-        $mergedPlan = self::mergePendingPriorityUrls($pendingPriorityUrls, $plan['urls']);
+        $manualExclusions = Repository::normalizeManualExclusions($intentInputs['manual_exclusions'] ?? []);
+        $mergedPlan = self::mergePendingPriorityUrls(
+            $pendingPriorityUrls,
+            $plan['urls'],
+            $manualExclusions
+        );
 
         Debug::log('PREPARE_BUFFER_MERGED', [
             'run_id' => $runId,
@@ -481,7 +490,8 @@ final class Runner
         Queue::drainPreparingBufferIntoRunningQueue(
             $runId,
             PHP_INT_MAX,
-            $mergedPlan['buffer_count']
+            $mergedPlan['buffer_count'],
+            $manualExclusions
         );
         if (!Queue::isCurrentRun($runId)) {
             return Queue::get();
@@ -1292,16 +1302,24 @@ final class Runner
      *
      * @param array<int,string> $pendingPriorityUrls Pending buffer captured from queue state.
      * @param array<int,string> $plannedUrls Prepared sitemap/fallback plan.
+     * @param array<int,string> $manualExclusions Canonical exclusions captured by the full-run intent.
      * @return array{pending_urls:array<int,string>,planned_urls:array<int,string>,buffer_count:int}
      */
-    private static function mergePendingPriorityUrls(array $pendingPriorityUrls, array $plannedUrls): array
-    {
+    private static function mergePendingPriorityUrls(
+        array $pendingPriorityUrls,
+        array $plannedUrls,
+        array $manualExclusions = []
+    ): array {
         $pendingUrls = [];
         $seen = [];
+        $manualExclusionSet = array_fill_keys(
+            Repository::normalizeManualExclusions($manualExclusions),
+            true
+        );
 
         foreach ($pendingPriorityUrls as $url) {
             $canon = Sitemap::canonicalizeUrl((string) $url);
-            if ($canon === '' || isset($seen[$canon])) {
+            if ($canon === '' || isset($seen[$canon]) || isset($manualExclusionSet[$canon])) {
                 continue;
             }
 
@@ -1311,13 +1329,13 @@ final class Runner
 
         $dedupedPlannedUrls = [];
         foreach ($plannedUrls as $url) {
-            $url = trim((string) $url);
-            if ($url === '' || isset($seen[$url])) {
+            $canon = Sitemap::canonicalizeUrl((string) $url);
+            if ($canon === '' || isset($seen[$canon]) || isset($manualExclusionSet[$canon])) {
                 continue;
             }
 
-            $seen[$url] = true;
-            $dedupedPlannedUrls[] = $url;
+            $seen[$canon] = true;
+            $dedupedPlannedUrls[] = $canon;
         }
 
         return [

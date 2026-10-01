@@ -52,6 +52,20 @@ final class TriggerLabelMap
         }
 
         $label = $map[$postType] ?? null;
-        return is_string($label) && $label !== '' ? $label : null;
+        if (is_string($label) && $label !== '') {
+            return $label;
+        }
+
+        $postTypeObject = get_post_type_object($postType);
+        if (!$postTypeObject instanceof \WP_Post_Type) {
+            return null;
+        }
+
+        $label = trim((string) ($postTypeObject->labels->singular_name ?? ''));
+        if ($label === '') {
+            $label = trim((string) ($postTypeObject->label ?? ''));
+        }
+
+        return $label !== '' ? $label . ' update' : null;
     }
 }

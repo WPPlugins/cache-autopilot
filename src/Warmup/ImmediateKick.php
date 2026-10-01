@@ -40,6 +40,9 @@ final class ImmediateKick
     /** Whether this request registered the origin-gate shutdown callback. */
     private static bool $originShutdownRegistered = false;
 
+    /** Whether one successor kick must be re-armed after this request releases its origin gate. */
+    private static bool $successorRearmPending = false;
+
     /**
      * Register the internal immediate-kick REST route.
      *
@@ -71,7 +74,24 @@ final class ImmediateKick
      */
     public static function dispatch(): bool
     {
-        $state = Queue::get();
+        return self::dispatchCurrentRun(!class_exists(\Ekesto\CacheAutopilot\HttpResponseLifecycle::class) || !\Ekesto\CacheAutopilot\HttpResponseLifecycle::isFinished());
+    }
+
+    /**
+     * Dispatch one non-blocking request for the current run.
+     *
+     * The normal path holds the runner lease until origin-request shutdown. The
+     * re-arm path runs from that shutdown callback after the old lease was
+     * released, so it must not acquire another origin lease that cannot be
+     * released until expiry.
+     *
+     * @param bool                     $holdOriginGate Whether this request must hold the origin gate.
+     * @param array<string,mixed>|null $state Optional authoritative current queue snapshot.
+     * @return bool True when the loopback request was initiated without an HTTP API error.
+     */
+    private static function dispatchCurrentRun(bool $holdOriginGate, ?array $state = null): bool
+    {
+        $state = is_array($state) ? $state : Queue::get();
         if (!Queue::hasActiveRun($state)) {
             return false;
         }
@@ -97,11 +117,22 @@ final class ImmediateKick
             return false;
         }
 
-        $originLock = Queue::acquireRunLock(self::CLAIM_TTL_SECONDS);
-        $originLockToken = (string) ($originLock['token'] ?? '');
-        if (empty($originLock['acquired']) || $originLockToken === '') {
-            Debug::log('Immediate kick deferred: origin request gate unavailable', ['run_id' => $runId]);
-            return false;
+        $originLockToken = '';
+        if ($holdOriginGate) {
+            $originLock = Queue::acquireRunLock(self::CLAIM_TTL_SECONDS);
+            $originLockToken = (string) ($originLock['token'] ?? '');
+            if (empty($originLock['acquired']) || $originLockToken === '') {
+                $selfOwnedSuccessor = self::isSuccessorBlockedByOwnedOriginGate($runId);
+                if ($selfOwnedSuccessor) {
+                    self::$successorRearmPending = true;
+                }
+
+                Debug::log('Immediate kick deferred: origin request gate unavailable', [
+                    'run_id' => $runId,
+                    'self_owned_successor' => $selfOwnedSuccessor,
+                ]);
+                return false;
+            }
         }
 
         $requestedAt = microtime(true);
@@ -111,20 +142,24 @@ final class ImmediateKick
             'token_hash' => self::hashToken($token),
             'requested_at' => $requestedAt,
             'expires_at' => time() + self::CLAIM_TTL_SECONDS,
-            'origin_active' => true,
+            'origin_active' => $holdOriginGate,
             'origin_lock_token' => $originLockToken,
         ];
 
         if (!update_option(self::OPTION_CLAIM, $claim, false)) {
-            Queue::releaseRunLock($originLockToken);
+            if ($originLockToken !== '') {
+                Queue::releaseRunLock($originLockToken);
+            }
             Debug::error('Immediate kick claim persistence failed', ['run_id' => $runId]);
             return false;
         }
 
-        self::$originRunLocks[$runId] = $originLockToken;
-        if (!self::$originShutdownRegistered) {
-            add_action('shutdown', [self::class, 'releaseOriginRequestGates'], PHP_INT_MAX);
-            self::$originShutdownRegistered = true;
+        if ($holdOriginGate) {
+            self::$originRunLocks[$runId] = $originLockToken;
+            if (!self::$originShutdownRegistered) {
+                add_action('shutdown', [self::class, 'releaseOriginRequestGates'], PHP_INT_MAX);
+                self::$originShutdownRegistered = true;
+            }
         }
 
         $response = wp_remote_post(
@@ -253,12 +288,46 @@ final class ImmediateKick
      */
     public static function releaseOriginRequestGates(): void
     {
-        foreach (self::$originRunLocks as $runId => $lockToken) {
+        $releasedRunLocks = self::$originRunLocks;
+        self::$originRunLocks = [];
+
+        foreach ($releasedRunLocks as $runId => $lockToken) {
             Queue::releaseRunLock($lockToken);
             self::markOriginRequestReleased($runId, $lockToken);
         }
 
-        self::$originRunLocks = [];
+        if (!self::$successorRearmPending) {
+            return;
+        }
+
+        self::$successorRearmPending = false;
+
+        $state = Queue::getAuthoritativeState();
+        if (!Queue::hasActiveRun($state)) {
+            return;
+        }
+
+        $runId = trim((string) ($state['run_id'] ?? ''));
+        if ($runId === '' || isset($releasedRunLocks[$runId])) {
+            return;
+        }
+
+        Debug::log('Immediate kick re-arming successor after origin gate release', [
+            'run_id' => $runId,
+        ]);
+
+        self::dispatchCurrentRun(false, $state);
+    }
+
+    /**
+     * Whether the current request owns the blocking gate for a different run.
+     *
+     * @param string $runId Current active run identifier.
+     * @return bool True only for a successor blocked by this request's origin gate.
+     */
+    private static function isSuccessorBlockedByOwnedOriginGate(string $runId): bool
+    {
+        return self::$originRunLocks !== [] && !isset(self::$originRunLocks[$runId]);
     }
 
     /**

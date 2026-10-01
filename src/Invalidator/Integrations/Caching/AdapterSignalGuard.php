@@ -45,7 +45,7 @@ final class AdapterSignalGuard
      */
     public static function isSuppressed(): bool
     {
-        return self::$suppressionDepth > 0;
+        return self::$suppressionDepth > 0 || (class_exists(LiteSpeedPurgeResponseGuard::class) && LiteSpeedPurgeResponseGuard::isActive());
     }
 
     /**

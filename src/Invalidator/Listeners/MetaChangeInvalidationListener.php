@@ -135,6 +135,9 @@ final class MetaChangeInvalidationListener
         $selectedTargetPageIds = [];
         $targetPageIds = [];
 
+        $resolver = LanguageResolverFactory::create();
+        $triggerLanguage = $resolver ? $resolver->getTriggerLanguage($postId) : null;
+
         foreach ($candidateConfiguredPostTypes as $configuredPostType) {
             $postTypeConfig = $settingsRepository->getPostTypeConfig((string) $configuredPostType);
             if ($postTypeConfig === null || !($postTypeConfig['enabled'] ?? true)) {
@@ -154,7 +157,7 @@ final class MetaChangeInvalidationListener
             if ($targetMode === 'all') {
                 $targetPageIds = array_merge(
                     $targetPageIds,
-                    $settingsRepository->getEffectivePostTypeTargetPageIds((string) $configuredPostType)
+                    $settingsRepository->getEffectivePostTypeTargetPageIds((string) $configuredPostType, $triggerLanguage)
                 );
             }
         }
@@ -185,15 +188,14 @@ final class MetaChangeInvalidationListener
             return;
         }
 
-        $resolver = LanguageResolverFactory::create();
-        $triggerLanguage = $resolver ? $resolver->getTriggerLanguage($postId) : null;
-        $result = PurgeCoordinator::purgeTargets(
+        $result = PurgeCoordinator::prepareTargets(
             $targetPageIds,
             $extraUrls,
             $adapter,
             $resolver,
             $triggerLanguage,
             [
+                'intent' => 'content',
                 'trigger_class' => 'meta',
                 'trigger_kind' => 'meta',
                 'trigger_post_id' => $postId,
@@ -202,7 +204,7 @@ final class MetaChangeInvalidationListener
                 'reason' => 'meta_change',
             ]
         );
-        $emittedUrls = $result['emitted_urls'] ?? [];
+        $emittedUrls = $result['candidate_emission_urls'] ?? $result['emitted_urls'] ?? [];
         if (empty($emittedUrls)) {
             return;
         }
@@ -261,7 +263,7 @@ final class MetaChangeInvalidationListener
             'structural_claimed' => false,
             'generic_lifecycle_must_stop' => false,
         ]);
-        EmissionHelper::emit($emissionPayload['urls'], $context);
+        PurgeCoordinator::submitPrepared($result, $emissionPayload['urls'], $context);
     }
 
     /**

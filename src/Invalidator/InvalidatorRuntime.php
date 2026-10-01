@@ -200,6 +200,7 @@ final class InvalidatorRuntime
         // indicates a broken package, so absence is logged loudly via error_log.
         $coreRegistrars = [
             \Ekesto\CacheInvalidator\Integrations\Caching\AdapterManager::class,
+            \Ekesto\CacheInvalidator\Integrations\Caching\LiteSpeedHttpPurgeDelivery::class,
             \Ekesto\CacheInvalidator\Core\LifecycleProbe::class,
             \Ekesto\CacheInvalidator\Core\InvalidationEngine::class,
             \Ekesto\CacheInvalidator\Listeners\TaxonomyInvalidationListener::class,

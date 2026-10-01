@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Ekesto\CacheInvalidator\Core;
 
 use Ekesto\CacheInvalidator\Integrations\Caching\CacheAdapterInterface;
+use Ekesto\CacheInvalidator\Integrations\Caching\LiteSpeedHttpPurgeDelivery;
 use Ekesto\CacheInvalidator\ContentVisibility;
 use Ekesto\CacheInvalidator\InvalidatorRuntime;
 use Ekesto\CacheInvalidator\Integrations\Multilingual\FanoutPolicy;
@@ -103,8 +104,25 @@ final class GlobalInvalidationExecutor
             return $skipOutcome;
         }
 
-        $fullPurgeExecuted = $adapter->purgeAll();
+        $httpDeliveryRequired = LiteSpeedHttpPurgeDelivery::requiresHttpDelivery($adapter);
+        $fullPurgeExecuted = $httpDeliveryRequired
+            ? LiteSpeedHttpPurgeDelivery::deliverFullPurge()
+            : $adapter->purgeAll();
         self::markGlobalInvalidationRun();
+
+        if ($httpDeliveryRequired && !$fullPurgeExecuted) {
+            $failureOutcome = self::buildOutcomePayload(
+                'litespeed_http_delivery_failed',
+                $adapter,
+                $baseContext,
+                [],
+                [],
+                [],
+                false
+            );
+            self::logOutcome($failureOutcome);
+            return $failureOutcome;
+        }
 
         $allIds = self::getAllPublishedPublicContentIds();
         $archiveUrls = self::resolveGlobalArchiveUrls();
@@ -216,7 +234,7 @@ final class GlobalInvalidationExecutor
         $normalizedTriggerLanguage = is_string($triggerLanguage) ? trim($triggerLanguage) : '';
         $effectiveTriggerLanguage = $normalizedTriggerLanguage !== '' ? $normalizedTriggerLanguage : null;
 
-        $result = PurgeCoordinator::purgeTargets(
+        $result = PurgeCoordinator::prepareTargets(
             $postIds,
             $urls,
             $adapter,
@@ -225,7 +243,7 @@ final class GlobalInvalidationExecutor
             $baseContext
         );
 
-        $emittedUrls = self::normalizeUrls((array) ($result['emitted_urls'] ?? []));
+        $emittedUrls = self::normalizeUrls((array) ($result['candidate_emission_urls'] ?? $result['emitted_urls'] ?? []));
         $purgedUrlsDirectly = self::normalizeUrls((array) ($result['purged_urls_directly'] ?? []));
         $purgeSkippedUrls = self::normalizeUrls((array) ($result['purge_skipped_urls'] ?? []));
         $fanoutMode = (string) ($result['fanout_mode'] ?? FanoutPolicy::MODE_SAME_LANGUAGE);
@@ -254,18 +272,23 @@ final class GlobalInvalidationExecutor
             if (array_key_exists('trusted_urls', $emissionContext)) {
                 $emissionContext['trusted_urls'] = $emissionPayload['trusted_urls'];
             }
-            EmissionHelper::emit($emissionPayload['urls'], $emissionContext);
+            $accepted = PurgeCoordinator::submitPrepared($result, $emissionPayload['urls'], $emissionContext);
         }
 
         $outcome = self::buildOutcomePayload(
-            'global_targeted',
+            !empty($result['delivery_pending']) ? (!empty($accepted) ? 'targeted_delivery_pending' : 'targeted_delivery_failed') : 'global_targeted',
             $adapter,
             $emissionContext,
-            $emittedUrls,
+            !empty($result['delivery_pending']) ? [] : $emittedUrls,
             $purgedUrlsDirectly,
             $purgeSkippedUrls,
             false
         );
+        if (!empty($result['delivery_pending'])) {
+            $outcome['candidate_emission_urls'] = $emittedUrls;
+            $outcome['delivery_pending'] = true;
+            $outcome['delivery_accepted'] = !empty($accepted);
+        }
         self::logOutcome($outcome);
 
         return $outcome;

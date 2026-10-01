@@ -45,12 +45,23 @@ final class Lifecycle
     }
 
     /**
+     * Share the existing installer/maintenance classification with deferred delivery.
+     *
+     * @return bool Whether operational work must be suppressed for this request.
+     */
+    public static function isSensitiveRequest(): bool
+    {
+        return self::isMaintenanceOrSensitiveUpdateRequest();
+    }
+
+    /**
      * Handle plugin deactivation.
      *
      * @return void
      */
     public static function deactivate(): void
     {
+        \Ekesto\CacheInvalidator\Integrations\Caching\LiteSpeedPurgeJobStore::cleanup();
         wp_clear_scheduled_hook('ekesto_eci_process_queue');
         wp_clear_scheduled_hook(self::ELEMENTOR_PRESENTATION_SETTLEMENT_HOOK);
         delete_transient('ekesto_eci_timed_sync_done');
@@ -66,6 +77,7 @@ final class Lifecycle
         SupportLog::purgeAllLogs();
         self::deletePluginOptions();
         self::deletePluginTransients();
+        \Ekesto\CacheInvalidator\Integrations\Caching\LiteSpeedPurgeJobStore::cleanup();
         wp_clear_scheduled_hook('ekesto_eci_process_queue');
         wp_clear_scheduled_hook(self::ELEMENTOR_PRESENTATION_SETTLEMENT_HOOK);
         self::clearTimedInvalidationSchedules();

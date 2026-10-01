@@ -51,7 +51,10 @@ final class PostTargetMappingResolver
 
             $selectorPostIds = is_array($selectorResult['post_ids'] ?? null) ? $selectorResult['post_ids'] : [];
             $selectorPostTypes = is_array($selectorResult['post_types'] ?? null) ? $selectorResult['post_types'] : [];
-            $resolvedFromTypes = PageTargetResolver::getPublishedPostIdsByPostTypes($selectorPostTypes);
+            $resolvedFromTypes = PageTargetResolver::getPublishedPostIdsByPostTypes(
+                $selectorPostTypes,
+                is_string($context['language'] ?? null) ? $context['language'] : null
+            );
             $targetIds = array_values(array_unique(array_filter(array_map(
                 'absint',
                 array_merge($selectorPostIds, $resolvedFromTypes)

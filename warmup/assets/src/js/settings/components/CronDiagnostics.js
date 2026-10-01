@@ -1,6 +1,6 @@
 import { useState } from "@wordpress/element";
 import { __ } from "@wordpress/i18n";
-import { Button, Notice } from "@wordpress/components";
+import { ExternalLink, Button, Notice } from "@wordpress/components";
 import apiFetch from "@wordpress/api-fetch";
 import ServerTimeClock from "./ServerTimeClock";
 
@@ -24,7 +24,8 @@ export default function CronDiagnostics() {
     return (
         <>
             <p className='ekesto-section-description'>
-                <strong>{__("Server time:", "cache-autopilot")}</strong> <ServerTimeClock />
+                <strong>{__("Server time:", "cache-autopilot")}</strong>{" "}
+                <ServerTimeClock />
             </p>
 
             <p
@@ -104,11 +105,18 @@ export default function CronDiagnostics() {
                     </div>
 
                     {diagnostics.disable_wp_cron && (
-                        <Notice status='warning' isDismissible={false}>
+                        <Notice
+                            status='warning'
+                            isDismissible={false}
+                            className='mt-md mb-md'
+                        >
                             {__(
-                                "WP-Cron is disabled. Make sure a server cron is configured to call wp-cron.php every 1\u20135 minutes, otherwise warmup batches will not run.",
+                                "WP-Cron is disabled. Cache warmup requires a server cron.",
                                 "cache-autopilot",
-                            )}
+                            )}{" "}
+                            <ExternalLink href='https://wpcacheautopilot.com/docs/troubleshooting/#setting-up-a-server-side-cron-job'>
+                                {__("Learn more", "cache-autopilot")}
+                            </ExternalLink>
                         </Notice>
                     )}
 

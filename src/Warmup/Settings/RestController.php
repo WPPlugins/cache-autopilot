@@ -1244,7 +1244,7 @@ final class RestController
                 ? sanitize_text_field((string) $event['brotli_skip_reason'])
                 : '';
 
-            $rows[] = [
+            $row = [
                 'ts' => isset($event['ts']) ? sanitize_text_field((string) $event['ts']) : '',
                 'result' => $result,
                 'url' => $url,
@@ -1259,6 +1259,24 @@ final class RestController
                 'brotli_error' => $brotliError,
                 'brotli_skip_reason' => $brotliSkipReason,
             ];
+
+            // Older records omit these optional diagnostics; do not invent evidence.
+            foreach ([
+                'lscache', 'lscache_ctrl', 'lscache_vary', 'cache_ctrl', 'vary',
+                'brotli_lscache', 'brotli_lscache_ctrl', 'brotli_lscache_vary',
+                'brotli_content_encoding', 'brotli_vary', 'brotli_cache_ctrl',
+            ] as $key) {
+                if (isset($event[$key]) && is_scalar($event[$key])) {
+                    $row[$key] = sanitize_text_field((string) $event[$key]);
+                }
+            }
+            if (isset($event['brotli_final_url']) && is_string($event['brotli_final_url'])) {
+                $row['brotli_final_url'] = esc_url_raw($event['brotli_final_url']);
+            }
+            if (isset($event['brotli_redirects']) && is_numeric($event['brotli_redirects'])) {
+                $row['brotli_redirects'] = max(0, (int) $event['brotli_redirects']);
+            }
+            $rows[] = $row;
         }
 
         return $rows;

@@ -212,6 +212,30 @@ final class Queue
     }
 
     /**
+     * Return queue state directly from its authoritative option row.
+     *
+     * Run-bound workers use this after crossing a request boundary so a stale
+     * request-local option cache cannot revive a superseded run.
+     *
+     * @return array<string,mixed>
+     */
+    public static function getAuthoritativeState(): array
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Run ownership checks require the authoritative queue row after a concurrent request may have replaced it.
+        $storedValue = $wpdb->get_var($wpdb->prepare(
+            "SELECT option_value FROM `{$wpdb->options}` WHERE option_name = %s LIMIT 1",
+            self::OPTION_STATE
+        ));
+        $storedState = is_string($storedValue) ? maybe_unserialize($storedValue) : [];
+
+        self::forgetOptionRuntimeCache(self::OPTION_STATE);
+
+        return self::normalizeState(is_array($storedState) ? $storedState : []);
+    }
+
+    /**
      * Persist queue state.
      *
      * @param array<string,mixed> $state
@@ -704,9 +728,10 @@ final class Queue
      * Initialize the run-scoped preparing buffer for a new full run.
      *
      * @param string $runId Active full run identifier.
+     * @param array<int,string> $urls Initial pending priority URLs for the full run.
      * @return void
      */
-    public static function primePreparingBuffer(string $runId): void
+    public static function primePreparingBuffer(string $runId, array $urls = []): void
     {
         $runId = trim($runId);
         if ($runId === '') {
@@ -716,7 +741,7 @@ final class Queue
 
         self::setPreparingBuffer([
             'run_id' => $runId,
-            'urls' => [],
+            'urls' => self::normalizeUrlList($urls),
         ]);
     }
 
@@ -861,10 +886,15 @@ final class Queue
      * @param string $runId Active run identifier.
      * @param int $maxUrls Deprecated queue cap retained for mixed-version compatibility.
      * @param int $existingPendingCount Number of already-committed pending URLs at the queue head.
+     * @param array<int,string> $manualExclusions Canonical exclusions captured by the full-run intent.
      * @return void
      */
-    public static function drainPreparingBufferIntoRunningQueue(string $runId, int $maxUrls, int $existingPendingCount = 0): void
-    {
+    public static function drainPreparingBufferIntoRunningQueue(
+        string $runId,
+        int $maxUrls,
+        int $existingPendingCount = 0,
+        array $manualExclusions = []
+    ): void {
         unset($maxUrls, $existingPendingCount);
 
         $runId = trim($runId);
@@ -884,6 +914,16 @@ final class Queue
         }
 
         $pendingUrls = self::normalizeUrlList($buffer['urls'] ?? []);
+        if ($manualExclusions !== []) {
+            $manualExclusionSet = array_fill_keys(
+                Repository::normalizeManualExclusions($manualExclusions),
+                true
+            );
+            $pendingUrls = array_values(array_filter(
+                $pendingUrls,
+                static fn(string $url): bool => !isset($manualExclusionSet[Sitemap::canonicalizeUrl($url)])
+            ));
+        }
         if ($pendingUrls === []) {
             self::clearPreparingBufferIfRunOwned($runId);
             return;
@@ -1141,24 +1181,52 @@ final class Queue
             return;
         }
 
-        // 4) If a single run is active, finalize it before starting a full intent.
+        $targetedMutationToken = '';
+        $targetedTransfer = self::defaultTargetedTransfer();
+
+        // 4) If a single run is active, capture its uncommitted work before replacing it.
         if (self::hasActiveRun($state, 'single')) {
-            $oldRunId = (string) $state['run_id'];
-            $oldTotal = self::getTotalUrls($state);
+            $mutationLock = self::acquireTargetedMutationLock();
+            $targetedMutationToken = (string) ($mutationLock['token'] ?? '');
+            if (empty($mutationLock['acquired']) || $targetedMutationToken === '') {
+                Debug::error('Queue::enqueueFullIntent could not acquire targeted transition lock', [
+                    'run_id' => (string) ($state['run_id'] ?? ''),
+                ]);
+                Runner::scheduleSoon(false);
+                return;
+            }
 
-            Logger::finishRun(
-                $oldRunId,
-                'restarted',
-                $oldTotal,
-                (int) ($state['warmed'] ?? 0),
-                (int) ($state['failed'] ?? 0),
-                __('Superseded by full trigger.', 'cache-autopilot')
-            );
+            $state = self::getAuthoritativeState();
+            if (self::hasActiveRun($state, 'single')) {
+                $targetedTransfer = self::capturePendingTargetedTransfer(
+                    $state,
+                    Repository::normalizeManualExclusions($intentInputs['manual_exclusions'] ?? [])
+                );
+                $oldRunId = (string) $state['run_id'];
+                $oldTotal = self::getTotalUrls($state);
 
-            Debug::log('Queue::enqueueFullIntent restart: previous single run marked as restarted', ['run_id' => $oldRunId]);
+                Logger::finishRun(
+                    $oldRunId,
+                    'restarted',
+                    $oldTotal,
+                    (int) ($state['warmed'] ?? 0),
+                    (int) ($state['failed'] ?? 0),
+                    __('Superseded by full trigger.', 'cache-autopilot')
+                );
 
-            self::clear();
-            $state = [];
+                Debug::log('Queue::enqueueFullIntent restart: previous single run marked as restarted', [
+                    'run_id' => $oldRunId,
+                    'preserved_pending_urls' => count($targetedTransfer['urls']),
+                ]);
+
+                self::clear();
+                $state = [];
+            }
+
+            if ($targetedMutationToken !== '' && self::hasActiveRun($state)) {
+                self::releaseTargetedMutationLock($targetedMutationToken);
+                $targetedMutationToken = '';
+            }
         }
 
         // 5) For active full runs:
@@ -1220,6 +1288,9 @@ final class Queue
             'warmed' => 0,
             'failed' => 0,
             'errors' => [],
+            'trusted_set' => $targetedTransfer['trusted_set'],
+            'pagination_set' => $targetedTransfer['pagination_set'],
+            'pagination_context' => $targetedTransfer['pagination_context'],
             'last_activity' => time(),
             'pending_priority_urls' => [],
             'intent_signature' => $intentSignature,
@@ -1229,7 +1300,12 @@ final class Queue
             'prepare_source' => 'intent',
             'coalesced_full' => self::defaultCoalescedFullIntent(),
         ]);
-        self::primePreparingBuffer($runId);
+        self::primePreparingBuffer($runId, $targetedTransfer['urls']);
+
+        if ($targetedMutationToken !== '') {
+            self::releaseTargetedMutationLock($targetedMutationToken);
+            $targetedMutationToken = '';
+        }
 
         // 7) Create one provisional log row. Runner later transitions it to running in-place.
         $startMeta = [
@@ -1255,6 +1331,102 @@ final class Queue
 
         // 8) Ensure WP-Cron fires quickly.
         Runner::scheduleSoon();
+    }
+
+    /**
+     * Return the normalized empty targeted-to-full transfer payload.
+     *
+     * @return array{
+     *   urls:array<int,string>,
+     *   trusted_set:array<string,bool>,
+     *   pagination_set:array<string,bool>,
+     *   pagination_context:array<string,array{archive_url:string,page:int}>
+     * }
+     */
+    private static function defaultTargetedTransfer(): array
+    {
+        return [
+            'urls' => [],
+            'trusted_set' => [],
+            'pagination_set' => [],
+            'pagination_context' => [],
+        ];
+    }
+
+    /**
+     * Capture uncommitted targeted work and its URL-scoped execution metadata.
+     *
+     * The caller must hold the targeted mutation lease. URLs before the cursor
+     * are committed attempts and must never be re-added to the successor run.
+     *
+     * @param array<string,mixed> $state Active targeted queue state.
+     * @param array<int,string> $manualExclusions Canonical exclusions captured by the full intent.
+     * @return array{
+     *   urls:array<int,string>,
+     *   trusted_set:array<string,bool>,
+     *   pagination_set:array<string,bool>,
+     *   pagination_context:array<string,array{archive_url:string,page:int}>
+     * }
+     */
+    private static function capturePendingTargetedTransfer(array $state, array $manualExclusions): array
+    {
+        $state = self::normalizeState($state);
+        if (!self::hasActiveRun($state, 'single')) {
+            return self::defaultTargetedTransfer();
+        }
+
+        $urls = array_values(array_map('strval', $state['urls'] ?? []));
+        $cursor = max(0, min((int) ($state['cursor'] ?? 0), count($urls)));
+        $pendingUrls = array_slice($urls, $cursor);
+
+        self::forgetOptionRuntimeCache(self::OPTION_TARGETED_BUFFER);
+        $buffer = self::getTargetedBuffer();
+        if ((string) ($buffer['run_id'] ?? '') !== (string) ($state['run_id'] ?? '')) {
+            $buffer = self::defaultTargetedBuffer();
+        }
+        $pendingUrls = array_merge($pendingUrls, self::normalizeUrlList($buffer['urls'] ?? []));
+
+        $manualExclusionSet = array_fill_keys(
+            Repository::normalizeManualExclusions($manualExclusions),
+            true
+        );
+        $preservedUrls = [];
+        $preservedSet = [];
+        foreach ($pendingUrls as $url) {
+            $canonicalUrl = Sitemap::canonicalizeUrl((string) $url);
+            if (
+                $canonicalUrl === ''
+                || isset($preservedSet[$canonicalUrl])
+                || isset($manualExclusionSet[$canonicalUrl])
+            ) {
+                continue;
+            }
+
+            $preservedSet[$canonicalUrl] = true;
+            $preservedUrls[] = $canonicalUrl;
+        }
+
+        $trustedSet = self::normalizeTrustedSet(
+            (array) ($state['trusted_set'] ?? []) + (array) ($buffer['trusted_set'] ?? [])
+        );
+        $paginationSet = self::normalizeTrustedSet(array_diff_key(
+            (array) ($state['pagination_set'] ?? []) + (array) ($buffer['pagination_set'] ?? []),
+            (array) ($buffer['normal_set'] ?? [])
+        ));
+        $paginationSet = array_intersect_key($paginationSet, $preservedSet);
+        $paginationContext = array_intersect_key(
+            self::normalizePaginationContext(
+                (array) ($state['pagination_context'] ?? []) + (array) ($buffer['pagination_context'] ?? [])
+            ),
+            $paginationSet
+        );
+
+        return [
+            'urls' => $preservedUrls,
+            'trusted_set' => array_intersect_key($trustedSet, $preservedSet),
+            'pagination_set' => $paginationSet,
+            'pagination_context' => $paginationContext,
+        ];
     }
 
     /**
@@ -1293,6 +1465,19 @@ final class Queue
 
             $seen[$canonicalUrl] = true;
             $canonicalUrls[] = $canonicalUrl;
+        }
+
+        $manualExclusionSet = array_fill_keys(Repository::getManualExclusions(), true);
+        if ($manualExclusionSet !== []) {
+            $canonicalUrls = array_values(array_filter(
+                $canonicalUrls,
+                static fn(string $url): bool => !isset($manualExclusionSet[$url])
+            ));
+            $seen = array_fill_keys($canonicalUrls, true);
+        }
+
+        if ($canonicalUrls === []) {
+            return;
         }
 
         $trustedCanonicalSet = [];
@@ -1580,6 +1765,10 @@ final class Queue
         $url = Sitemap::canonicalizeUrl($url);
         if ($url === '') {
             Debug::warn('Queue::enqueueSingle bail: canonicalized URL is empty');
+            return;
+        }
+
+        if (in_array($url, Repository::getManualExclusions(), true)) {
             return;
         }
 

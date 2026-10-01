@@ -38,7 +38,9 @@ final class FanoutPolicy
         $postToggle = !empty($context['multilingual_fanout_post_triggers_enabled']);
         $nonPostToggle = !empty($context['multilingual_fanout_non_post_triggers_enabled']);
 
-        $isPostLike = self::isPostLikeTrigger($context);
+        $intent = strtolower(trim((string) ($context['intent'] ?? '')));
+        $isPostLike = $intent === 'content'
+            || (!in_array($intent, ['global', 'global_invalidation'], true) && self::isPostLikeTrigger($context));
         $mode = ($isPostLike ? $postToggle : $nonPostToggle)
             ? self::MODE_ALL_LANGUAGES
             : self::MODE_SAME_LANGUAGE;

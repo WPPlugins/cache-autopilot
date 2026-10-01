@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Ekesto\CacheInvalidator\Resolvers;
 
 use Ekesto\CacheInvalidator\Core\Config;
+use Ekesto\CacheInvalidator\Core\Multilingual\MultilingualProviderRegistry;
 
 /**
  * Resolves page-target helper values shared by invalidation flows.
@@ -30,9 +31,10 @@ final class PageTargetResolver
     /**
      * Resolve all published page IDs.
      *
+     * @param string|null $language Trigger language, or current/default when absent.
      * @return int[] Published page IDs.
      */
-    public static function getAllPublishedPageIds(): array
+    public static function getAllPublishedPageIds(?string $language = null): array
     {
         $posts = get_posts([
             'post_type' => 'page',
@@ -48,16 +50,20 @@ final class PageTargetResolver
             return [];
         }
 
-        return array_values(array_unique(array_filter(array_map('absint', $posts), static fn(int $id): bool => $id > 0)));
+        return MultilingualProviderRegistry::filterPublishedContentIds(
+            array_values(array_unique(array_filter(array_map('absint', $posts), static fn(int $id): bool => $id > 0))),
+            $language
+        );
     }
 
     /**
      * Resolve published post IDs for the provided post types.
      *
      * @param array<int,mixed> $postTypes Post type keys.
+     * @param string|null $language Trigger language, or current/default when absent.
      * @return int[] Published post IDs.
      */
-    public static function getPublishedPostIdsByPostTypes(array $postTypes): array
+    public static function getPublishedPostIdsByPostTypes(array $postTypes, ?string $language = null): array
     {
         $normalizedPostTypes = array_values(array_unique(array_filter(array_map(
             static fn($postType): string => sanitize_key((string) $postType),
@@ -82,7 +88,10 @@ final class PageTargetResolver
             return [];
         }
 
-        return array_values(array_unique(array_filter(array_map('absint', $posts), static fn(int $id): bool => $id > 0)));
+        return MultilingualProviderRegistry::filterPublishedContentIds(
+            array_values(array_unique(array_filter(array_map('absint', $posts), static fn(int $id): bool => $id > 0))),
+            $language
+        );
     }
 
     /**
@@ -92,11 +101,13 @@ final class PageTargetResolver
      *
      * @param string $postType Post type key.
      * @param int    $batchSize Batch size.
+     * @param string|null $language Trigger language, or current/default when absent.
      * @return int[] Published post IDs.
      */
     public static function getPublishedPostIdsByPostTypeBatched(
         string $postType,
-        int $batchSize = Config::FIRST_PUBLISH_SINGLE_FANOUT_BATCH_SIZE
+        int $batchSize = Config::FIRST_PUBLISH_SINGLE_FANOUT_BATCH_SIZE,
+        ?string $language = null
     ): array {
         $postType = sanitize_key($postType);
         if ($postType === '') {
@@ -143,6 +154,9 @@ final class PageTargetResolver
             }
         } while (true);
 
-        return array_values(array_unique(array_filter(array_map('absint', $resolvedIds), static fn(int $id): bool => $id > 0)));
+        return MultilingualProviderRegistry::filterPublishedContentIds(
+            array_values(array_unique(array_filter(array_map('absint', $resolvedIds), static fn(int $id): bool => $id > 0))),
+            $language
+        );
     }
 }

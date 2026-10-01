@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Ekesto\CacheInvalidator\Resolvers;
 
 use Ekesto\CacheInvalidator\ContentVisibility;
+use Ekesto\CacheInvalidator\Core\Config;
 use Ekesto\CacheInvalidator\Settings\SettingsRepository;
 use Ekesto\CacheInvalidator\Support\Debug;
 
@@ -51,9 +52,10 @@ final class PostTypeExpansionResolver
      *
      * @param int[]    $targetPostIds Base target post IDs.
      * @param string[] $expandPostTypes Post types to expand.
+     * @param string|null $language Trigger language, or current/default when absent.
      * @return int[]
      */
-    public static function expandTargetPostIds(array $targetPostIds, array $expandPostTypes): array
+    public static function expandTargetPostIds(array $targetPostIds, array $expandPostTypes, ?string $language = null): array
     {
         $targetPostIds = ContentVisibility::normalizePostIds($targetPostIds);
         $expandPostTypes = ContentVisibility::normalizePostTypes($expandPostTypes);
@@ -73,7 +75,7 @@ final class PostTypeExpansionResolver
                 continue;
             }
 
-            $expandedIds = PageTargetResolver::getPublishedPostIdsByPostTypeBatched($expandPostType);
+            $expandedIds = PageTargetResolver::getPublishedPostIdsByPostTypeBatched($expandPostType, Config::FIRST_PUBLISH_SINGLE_FANOUT_BATCH_SIZE, $language);
             if (!empty($expandedIds)) {
                 $targetPostIds = ContentVisibility::normalizePostIds(array_merge($targetPostIds, $expandedIds));
             }

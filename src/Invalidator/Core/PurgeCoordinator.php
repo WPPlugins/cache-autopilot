@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Ekesto\CacheInvalidator\Core;
 
 use Ekesto\CacheInvalidator\Integrations\Caching\CacheAdapterInterface;
+use Ekesto\CacheInvalidator\Integrations\Caching\LiteSpeedHttpPurgeDelivery;
 use Ekesto\CacheInvalidator\Integrations\Caching\UrlPurgeCapableAdapterInterface;
 use Ekesto\CacheInvalidator\InvalidatorRuntime;
 use Ekesto\CacheInvalidator\Integrations\Multilingual\FanoutPolicy;
@@ -36,10 +37,58 @@ final class PurgeCoordinator
         ?string $triggerLanguage,
         array $triggerContext
     ): array {
+        if (LiteSpeedHttpPurgeDelivery::supportsPreparedDelivery($adapter)) {
+            $plan = self::prepareTargets($postIds, $urls, $adapter, $resolver, $triggerLanguage, $triggerContext);
+            $execution = self::executePrepared($plan);
+            $confirmed = !empty($execution['confirmed']);
+            return array_merge($plan, $execution, [
+                'delivery_pending' => false,
+                'emitted_urls' => $confirmed ? $plan['candidate_emission_urls'] : [],
+                'candidate_emission_urls' => $confirmed ? $plan['candidate_emission_urls'] : [],
+                'litespeed_http_delivery_confirmed' => $confirmed,
+            ]);
+        }
+        return self::resolveTargets($postIds, $urls, $adapter, $resolver, $triggerLanguage, $triggerContext, false);
+    }
+
+    /**
+     * Prepare targeted delivery; other adapters retain their immediate purge behavior.
+     *
+     * @param int[] $postIds Post ids.
+     * @param string[] $urls Urls.
+     * @param CacheAdapterInterface $adapter Adapter.
+     * @param LanguageResolverInterface|null $resolver Resolver.
+     * @param string|null $triggerLanguage Trigger language.
+     * @param array<string,mixed> $triggerContext Trigger context.
+     * @return array<string,mixed> Result.
+     */
+    public static function prepareTargets(array $postIds, array $urls, CacheAdapterInterface $adapter, ?LanguageResolverInterface $resolver, ?string $triggerLanguage, array $triggerContext): array
+    {
+        return self::resolveTargets($postIds, $urls, $adapter, $resolver, $triggerLanguage, $triggerContext, true);
+    }
+
+    /**
+     * Resolve targets.
+     *
+     * @param int[] $postIds Post ids.
+     * @param string[] $urls Urls.
+     * @param CacheAdapterInterface $adapter Adapter.
+     * @param LanguageResolverInterface|null $resolver Resolver.
+     * @param string|null $triggerLanguage Trigger language.
+     * @param array<string,mixed> $triggerContext Trigger context.
+     * @param bool $prepare Prepare.
+     * @return array<string,mixed> Result.
+     */
+    private static function resolveTargets(array $postIds, array $urls, CacheAdapterInterface $adapter, ?LanguageResolverInterface $resolver, ?string $triggerLanguage, array $triggerContext, bool $prepare): array
+    {
         $postIds = array_values(array_unique(array_filter(array_map('absint', $postIds), static fn(int $id): bool => $id > 0)));
         $urls = array_values(array_unique(array_filter(array_map(static fn($url): string => trim((string) $url), $urls))));
 
         $fanoutContext = self::buildFanoutContext($triggerContext);
+        // Published post IDs are content targets even for taxonomy or deferred triggers.
+        if ($postIds !== [] && !in_array(strtolower((string) ($fanoutContext['intent'] ?? '')), ['global', 'global_invalidation'], true)) {
+            $fanoutContext['intent'] = 'content';
+        }
         $normalizedTriggerLanguage = is_string($triggerLanguage) ? trim($triggerLanguage) : '';
         if ($normalizedTriggerLanguage !== '') {
             $fanoutContext['trigger_language'] = $normalizedTriggerLanguage;
@@ -98,34 +147,31 @@ final class PurgeCoordinator
             ]);
         }
 
-        $postUrls = [];
-        if (!empty($postIds)) {
-            $postUrls = InvalidationEngine::purgePostIds(
-                $postIds,
-                $adapter,
-                $resolver,
-                $fanoutLanguages
-            );
+        if ($prepare && LiteSpeedHttpPurgeDelivery::supportsPreparedDelivery($adapter)) {
+            return array_merge(self::prepareResolvedTargets($postIds, $expandedUrls, $adapter, $resolver, $fanoutLanguages), [
+                'fanout_mode' => $fanoutMode,
+                'fanout_languages' => $fanoutLanguages,
+                'pagination_urls' => $paginationUrls,
+                'pagination_context' => $paginationContext,
+                'localized_pagination' => $localizedPagination,
+            ]);
         }
+        $deliveryRequired = LiteSpeedHttpPurgeDelivery::requiresHttpDelivery($adapter);
+        $execution = $deliveryRequired
+            ? LiteSpeedHttpPurgeDelivery::deliverTargets($postIds, $expandedUrls, $fanoutLanguages)
+            : self::executeResolvedTargets($postIds, $expandedUrls, $adapter, $resolver, $fanoutLanguages);
 
-        $purgedUrlsDirectly = [];
-        $purgeSkippedUrls = [];
-
-        if (!empty($expandedUrls)) {
-            if ($adapter instanceof UrlPurgeCapableAdapterInterface) {
-                foreach ($expandedUrls as $url) {
-                    if ($adapter->purgeUrl($url)) {
-                        $purgedUrlsDirectly[] = $url;
-                    } else {
-                        $purgeSkippedUrls[] = $url;
-                    }
-                }
-            } else {
-                $purgeSkippedUrls = $expandedUrls;
-            }
-        }
-
-        $emittedUrls = array_values(array_unique(array_filter(array_merge($postUrls, $expandedUrls))));
+        $deliveryConfirmed = !$deliveryRequired || !empty($execution['confirmed']);
+        $postUrls = is_array($execution['post_urls'] ?? null) ? $execution['post_urls'] : [];
+        $purgedUrlsDirectly = is_array($execution['purged_urls_directly'] ?? null)
+            ? $execution['purged_urls_directly']
+            : [];
+        $purgeSkippedUrls = is_array($execution['purge_skipped_urls'] ?? null)
+            ? $execution['purge_skipped_urls']
+            : [];
+        $emittedUrls = $deliveryConfirmed
+            ? array_values(array_unique(array_filter(array_merge($postUrls, $expandedUrls))))
+            : [];
 
         return [
             'post_ids' => $postIds,
@@ -134,11 +180,166 @@ final class PurgeCoordinator
             'purged_urls_directly' => array_values(array_unique(array_filter($purgedUrlsDirectly))),
             'purge_skipped_urls' => array_values(array_unique(array_filter($purgeSkippedUrls))),
             'emitted_urls' => $emittedUrls,
+            'candidate_emission_urls' => $emittedUrls,
             'fanout_mode' => $fanoutMode,
             'fanout_languages' => $fanoutLanguages,
             'pagination_urls' => $paginationUrls,
             'pagination_context' => $paginationContext,
             'localized_pagination' => $localizedPagination,
+            'litespeed_http_delivery_required' => $deliveryRequired,
+            'litespeed_http_delivery_confirmed' => $deliveryConfirmed,
+        ];
+    }
+
+    /**
+     * Prepare supplemental already-resolved async targets without another fanout pass.
+     *
+     * @param int[] $postIds Post ids.
+     * @param string[] $urls Urls.
+     * @param CacheAdapterInterface $adapter Adapter.
+     * @param LanguageResolverInterface|null $resolver Resolver.
+     * @param string[] $languages Languages.
+     * @return array<string,mixed> Result.
+     */
+    public static function prepareResolvedTargets(array $postIds, array $urls, CacheAdapterInterface $adapter, ?LanguageResolverInterface $resolver, array $languages): array
+    {
+        if (!LiteSpeedHttpPurgeDelivery::supportsPreparedDelivery($adapter)) {
+            $result = self::executeResolvedTargets($postIds, $urls, $adapter, $resolver, $languages);
+            $result['candidate_emission_urls'] = array_values(array_unique(array_merge($result['post_urls'], $urls)));
+            return $result;
+        }
+        return self::planResolvedTargets($postIds, $urls, $resolver, $languages);
+    }
+
+    /**
+     * Pure immutable planning seam, also used by the legacy HTTP entrypoint.
+     *
+     * @param int[] $postIds Post ids.
+     * @param string[] $urls Urls.
+     * @param LanguageResolverInterface|null $resolver Resolver.
+     * @param string[] $languages Languages.
+     * @return array<string,mixed> Result.
+     */
+    public static function planResolvedTargets(array $postIds, array $urls, ?LanguageResolverInterface $resolver, array $languages): array
+    {
+        $posts = InvalidationEngine::preparePostTargets($postIds, $resolver, $languages);
+        $operations = $posts['operations'];
+        foreach ($urls as $url) {
+            $operations[] = ['kind' => 'url', 'url' => $url, 'language' => null];
+        }
+        return [
+            'delivery_pending' => true,
+            'operations' => $operations,
+            'post_ids' => $postIds,
+            'post_urls' => $posts['post_urls'],
+            'url_targets' => $urls,
+            'candidate_emission_urls' => array_values(array_unique(array_merge($posts['post_urls'], $urls))),
+            'emitted_urls' => [],
+            'purged_urls_directly' => [],
+            'purge_skipped_urls' => [],
+            'litespeed_http_delivery_required' => true,
+            'litespeed_http_delivery_confirmed' => false,
+        ];
+    }
+
+    /**
+     * Durable handoff is distinct from delivery confirmation and warmup emission.
+     *
+     * @param array<string,mixed> $plan Plan.
+     * @param string[] $urls Urls.
+     * @param array<string,mixed> $context Context.
+     * @return bool Result.
+     */
+    public static function submitPrepared(array $plan, array $urls, array $context): bool
+    {
+        if (empty($plan['delivery_pending'])) {
+            EmissionHelper::emit($urls, $context);
+            return true;
+        }
+        try {
+            return LiteSpeedHttpPurgeDelivery::submitPrepared($plan, EmissionHelper::preparePayload($urls, $context));
+        } catch (\Throwable $error) {
+            Debug::error('LiteSpeed targeted delivery preparation failed', ['reason' => 'payload_preparation_exception']);
+            return false;
+        }
+    }
+
+    /**
+     * Synchronous compatibility boundary for callers requiring delivery results immediately.
+     *
+     * @param array<string,mixed> $plan Plan.
+     * @return array<string,mixed> Result.
+     */
+    public static function executePrepared(array $plan): array
+    {
+        return empty($plan['delivery_pending']) ? $plan : LiteSpeedHttpPurgeDelivery::executePrepared($plan);
+    }
+
+    /**
+     * Combine one async processor pass into one final delivery and emission.
+     *
+     * @param array<int,array<string,mixed>> $plans Plans.
+     * @return array<string,mixed> Result.
+     */
+    public static function combinePrepared(array $plans): array
+    {
+        $combined = ['operations' => [], 'url_targets' => [], 'delivery_pending' => false];
+        foreach ($plans as $plan) {
+            if (!empty($plan['delivery_pending'])) {
+                $combined['delivery_pending'] = true;
+                $combined['operations'] = array_merge($combined['operations'], $plan['operations']);
+                $combined['url_targets'] = array_merge($combined['url_targets'], $plan['url_targets']);
+            }
+        }
+        $combined['url_targets'] = array_values(array_unique($combined['url_targets']));
+        return $combined;
+    }
+
+    /**
+     * Execute already-resolved post ID and URL targets in the current request.
+     *
+     * @param int[]                           $postIds Post IDs to purge.
+     * @param string[]                        $urls Resolved URLs to purge.
+     * @param CacheAdapterInterface           $adapter Active adapter.
+     * @param LanguageResolverInterface|null  $resolver Language resolver.
+     * @param string[]                        $fanoutLanguages Pre-resolved language codes.
+     * @return array<string,mixed> Execution result.
+     */
+    public static function executeResolvedTargets(
+        array $postIds,
+        array $urls,
+        CacheAdapterInterface $adapter,
+        ?LanguageResolverInterface $resolver,
+        array $fanoutLanguages
+    ): array {
+        if (LiteSpeedHttpPurgeDelivery::supportsPreparedDelivery($adapter)) {
+            return self::executePrepared(self::planResolvedTargets($postIds, $urls, $resolver, $fanoutLanguages));
+        }
+        $postUrls = $postIds === []
+            ? []
+            : InvalidationEngine::purgePostIds($postIds, $adapter, $resolver, $fanoutLanguages);
+        $purgedUrlsDirectly = [];
+        $purgeSkippedUrls = [];
+
+        if ($urls !== []) {
+            if ($adapter instanceof UrlPurgeCapableAdapterInterface) {
+                foreach ($urls as $url) {
+                    if ($adapter->purgeUrl($url)) {
+                        $purgedUrlsDirectly[] = $url;
+                    } else {
+                        $purgeSkippedUrls[] = $url;
+                    }
+                }
+            } else {
+                $purgeSkippedUrls = $urls;
+            }
+        }
+
+        return [
+            'confirmed' => true,
+            'post_urls' => array_values(array_unique(array_filter($postUrls))),
+            'purged_urls_directly' => array_values(array_unique(array_filter($purgedUrlsDirectly))),
+            'purge_skipped_urls' => array_values(array_unique(array_filter($purgeSkippedUrls))),
         ];
     }
 

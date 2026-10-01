@@ -920,6 +920,23 @@ final class Logger
                 $eventRow['brotli_skip_reason'] = $brotliSkipReason;
             }
 
+            // Preserve captured response evidence, including explicitly empty headers.
+            foreach ([
+                'lscache', 'lscache_ctrl', 'lscache_vary', 'cache_ctrl', 'vary',
+                'brotli_lscache', 'brotli_lscache_ctrl', 'brotli_lscache_vary',
+                'brotli_content_encoding', 'brotli_vary', 'brotli_cache_ctrl',
+            ] as $key) {
+                if (isset($detail[$key]) && is_scalar($detail[$key])) {
+                    $eventRow[$key] = sanitize_text_field((string) $detail[$key]);
+                }
+            }
+            if (isset($detail['brotli_final_url']) && is_string($detail['brotli_final_url'])) {
+                $eventRow['brotli_final_url'] = esc_url_raw($detail['brotli_final_url']);
+            }
+            if (isset($detail['brotli_redirects']) && is_numeric($detail['brotli_redirects'])) {
+                $eventRow['brotli_redirects'] = max(0, (int) $detail['brotli_redirects']);
+            }
+
             $details['events'][] = $eventRow;
         }
 

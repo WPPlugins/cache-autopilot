@@ -152,6 +152,9 @@ final class CommentInvalidationListener
         $selectedTargetPageIds = [];
         $targetPageIds = [];
 
+        $resolver = LanguageResolverFactory::create();
+        $triggerLanguage = $resolver ? $resolver->getTriggerLanguage($postId) : null;
+
         foreach ($candidateConfiguredPostTypes as $configuredPostType) {
             $postTypeConfig = $settingsRepository->getPostTypeConfig((string) $configuredPostType);
             if ($postTypeConfig === null || !($postTypeConfig['enabled'] ?? true)) {
@@ -171,7 +174,7 @@ final class CommentInvalidationListener
             if ($targetMode === 'all') {
                 $targetPageIds = array_merge(
                     $targetPageIds,
-                    $settingsRepository->getEffectivePostTypeTargetPageIds((string) $configuredPostType)
+                    $settingsRepository->getEffectivePostTypeTargetPageIds((string) $configuredPostType, $triggerLanguage)
                 );
             }
         }
@@ -193,15 +196,14 @@ final class CommentInvalidationListener
             return;
         }
 
-        $resolver = LanguageResolverFactory::create();
-        $triggerLanguage = $resolver ? $resolver->getTriggerLanguage($postId) : null;
-        $result = PurgeCoordinator::purgeTargets(
+        $result = PurgeCoordinator::prepareTargets(
             $targetPageIds,
             $extraUrls,
             $adapter,
             $resolver,
             $triggerLanguage,
             [
+                'intent' => 'content',
                 'trigger_class' => 'comment',
                 'trigger_kind' => 'comment',
                 'trigger_post_id' => $postId,
@@ -210,7 +212,7 @@ final class CommentInvalidationListener
                 'reason' => 'comment_change',
             ]
         );
-        $emittedUrls = $result['emitted_urls'] ?? [];
+        $emittedUrls = $result['candidate_emission_urls'] ?? $result['emitted_urls'] ?? [];
         if (empty($emittedUrls)) {
             return;
         }
@@ -256,7 +258,7 @@ final class CommentInvalidationListener
         $emissionPayload = EmissionBuilder::build((array) ($context['trusted_urls'] ?? []), $emittedUrls);
         $context['trusted_urls'] = $emissionPayload['trusted_urls'];
 
-        EmissionHelper::emit($emissionPayload['urls'], $context);
+        PurgeCoordinator::submitPrepared($result, $emissionPayload['urls'], $context);
     }
 
     /**

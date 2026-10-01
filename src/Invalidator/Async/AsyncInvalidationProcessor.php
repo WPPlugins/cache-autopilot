@@ -53,9 +53,13 @@ final class AsyncInvalidationProcessor
         try {
             self::processInternal();
         } finally {
+            self::$preparedPlans = [];
             delete_transient(self::LOCK_KEY);
         }
     }
+
+    /** @var array<int,array<string,mixed>> Prepared plans for this processor invocation only. */
+    private static array $preparedPlans = [];
 
     /**
      * Internal processing logic (called within lock).
@@ -64,6 +68,7 @@ final class AsyncInvalidationProcessor
      */
     private static function processInternal(): void
     {
+        self::$preparedPlans = [];
         $settingsRepository = InvalidatorRuntime::settingsRepository();
         $asyncDecision = $settingsRepository->getAsyncSchedulingDecision();
         // Async OFF prevents scheduling, not execution of already queued work.
@@ -144,6 +149,7 @@ final class AsyncInvalidationProcessor
             }
 
             $fanoutContext = [
+                'intent' => 'content',
                 'trigger_class' => $triggerClass !== '' ? $triggerClass : 'async',
                 'trigger_kind' => $triggerKind,
                 'trigger_event' => $jobReason !== '' ? $jobReason : 'async_deep_invalidation',
@@ -209,7 +215,7 @@ final class AsyncInvalidationProcessor
             // 1. Purge immediate targets (pages + URL targets).
             $immediateIds = is_array($job['immediate_target_page_ids'] ?? null) ? $job['immediate_target_page_ids'] : [];
             $immediateUrls = is_array($job['immediate_target_urls'] ?? null) ? $job['immediate_target_urls'] : [];
-            $immediateResult = PurgeCoordinator::purgeTargets(
+            $immediateResult = PurgeCoordinator::prepareTargets(
                 $immediateIds,
                 $immediateUrls,
                 $adapter,
@@ -217,7 +223,8 @@ final class AsyncInvalidationProcessor
                 $triggerLanguage,
                 $fanoutContext
             );
-            $emittedUrls = is_array($immediateResult['emitted_urls'] ?? null) ? $immediateResult['emitted_urls'] : [];
+            self::$preparedPlans[] = $immediateResult;
+            $emittedUrls = (array) ($immediateResult['candidate_emission_urls'] ?? $immediateResult['emitted_urls'] ?? []);
 
             $allPurgedUrls = array_merge($allPurgedUrls, $emittedUrls);
 
@@ -298,9 +305,8 @@ final class AsyncInvalidationProcessor
             }
         }
 
-        AsyncInvalidationQueue::removeProcessed($processedKeys, $createdMap);
-
         if ($globalInvalidationEscalated) {
+            AsyncInvalidationQueue::removeProcessed($processedKeys, $createdMap);
             Debug::info('Async processor completed via global escalation', [
                 'jobs' => count($jobs),
             ]);
@@ -358,13 +364,36 @@ final class AsyncInvalidationProcessor
             'count' => count($allPurgedUrls),
         ]);
 
-        Debug::info('Async processor completed', [
+        Debug::info('Async processor resolved targets', [
             'jobs' => count($jobs),
             'posts_purged' => $processedPostCount,
-            'urls_emitted' => count($allPurgedUrls),
+            'urls_resolved' => count($allPurgedUrls),
         ]);
 
-        EmissionHelper::emit($emissionPayload['urls'], $context);
+        if (self::$preparedPlans === []) {
+            // Legacy execution-only tails have already emitted; remove them without creating a new job.
+            AsyncInvalidationQueue::removeProcessed($processedKeys, $createdMap);
+            return;
+        }
+        if (PurgeCoordinator::submitPrepared(PurgeCoordinator::combinePrepared(self::$preparedPlans), $emissionPayload['urls'], $context)) {
+            AsyncInvalidationQueue::removeProcessed($processedKeys, $createdMap);
+        }
+    }
+
+    /**
+     * Prepare supplemental IDs into this processor pass's single final completion payload.
+     *
+     * @param int[] $postIds Post ids.
+     * @param CacheAdapterInterface $adapter Adapter.
+     * @param LanguageResolverInterface|null $resolver Resolver.
+     * @param string[] $languages Languages.
+     * @return array<string,mixed> Result.
+     */
+    private static function preparePostIds(array $postIds, CacheAdapterInterface $adapter, ?LanguageResolverInterface $resolver, array $languages): array
+    {
+        $plan = PurgeCoordinator::prepareResolvedTargets($postIds, [], $adapter, $resolver, $languages);
+        self::$preparedPlans[] = $plan;
+        return (array) ($plan['candidate_emission_urls'] ?? []);
     }
 
     /**
@@ -508,7 +537,7 @@ final class AsyncInvalidationProcessor
                     $ptObj = get_post_type_object($toPostType);
                     if ($ptObj && $ptObj->publicly_queryable) {
                         $processedPostCount += count($toIds);
-                        $urls = array_merge($urls, InvalidationEngine::purgePostIds(
+                        $urls = array_merge($urls, self::preparePostIds(
                             $toIds,
                             $adapter,
                             $resolver,
@@ -563,7 +592,7 @@ final class AsyncInvalidationProcessor
 
         $processedPostCount += 1;
 
-        return InvalidationEngine::purgePostIds(
+        return self::preparePostIds(
             [(int) $post->ID],
             $adapter,
             $resolver,
@@ -660,7 +689,7 @@ final class AsyncInvalidationProcessor
 
         $processedPostCount += count($purgeIds);
 
-        return InvalidationEngine::purgePostIds(
+        return self::preparePostIds(
             $purgeIds,
             $adapter,
             $resolver,

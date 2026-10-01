@@ -4,7 +4,7 @@ Tags: cache, cache purge, preload, cache clearing, performance
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.5.3
+Stable tag: 1.5.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -14,9 +14,9 @@ Automatically refreshes affected cached pages after WordPress changes — withou
 
 **Stop manually clearing cache after WordPress changes.**
 
-Cache Autopilot works alongside a supported cache plugin. Your cache plugin knows how to purge cached pages. *Cache Autopilot adds the missing context: which frontend pages were actually affected by the change.*
+Cache Autopilot works with your existing supported cache plugin. When something changes in WordPress, it determines which frontend pages are affected, tells your cache plugin to purge those pages, and preloads them again in the background.
 
-When content or shared site elements change, Cache Autopilot determines which pages need to refresh, asks your cache plugin to purge those URLs, and preloads them safely in the background. Unaffected pages stay cached where possible.
+Unaffected pages stay cached where possible.
 
 **Configure Cache Autopilot once. Your client publishes normally. The right pages refresh.**
 
@@ -71,7 +71,7 @@ Cache Autopilot currently works with:
 
 A supported cache plugin is required. Cache Autopilot depends on reliable URL-level cache purging rather than replacing your cache plugin.
 
-[See cache adapter compatibility and setup notes](https://wpcacheautopilot.com/docs/supported-integrations/#cache-adapters).
+[See cache adapter compatibility and setup notes](https://wpcacheautopilot.com/docs/troubleshooting/#cache-plugin-recommendations).
 
 = How it works =
 
@@ -220,13 +220,16 @@ Yes. Free includes filters for post changes, options, widgets/sidebars, metadata
 
 Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.
 
-= 1.5.3 =
+= 1.5.4 =
 
-*Release Date: 21th September 2026*
+*Release Date: 1st October 2026*
 
-* Enhancement: Follow URL progress in the Warmup log as a run unfolds. Expanded details stay open and update as URLs are warmed.
-* Enhancement: Added selectable Year, Month, and Day levels for native Post date archives to reduce unnecessary warmup requests.
-* Enhancement: Reduced the WordPress.org readme size by keeping only the latest release notes and linking to the full changelog.
-* [PRO] Fix: Generally increased the time input field width of *Timed Invalidation* due to Firefox's native clock icon that was introduced in a recent version.
+* Enhancement: Optimized warmup log trigger labels.
+* Enhancement: Shortened the WP-Cron notice, improved spacing and added a link to the documentation.
+* Fix: Manual URL Exclusions are now reliably enforced across targeted and queued warmup requests.
+* Fix: Improved LiteSpeed Cache purge reliability for scheduled and asynchronous cache refreshes, ensuring purges complete before background preload begins.
+* Fix: Full warmups now start immediately when replacing a targeted warmup in the same request, avoiding unnecessary WP-Cron fallback.
+* Fix: Pending targeted URLs are now preserved when a full warmup replaces a targeted warmup, while continuing to respect Manual URL Exclusions.
+* [PRO] Fix: Multilingual fanout settings are now consistently respected across content, post-type and timed invalidation.
 
 [View the full changelog](https://ekesto.github.io/cache-autopilot-site/docs/changelog/cache-autopilot/)

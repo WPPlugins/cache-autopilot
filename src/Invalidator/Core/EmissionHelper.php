@@ -66,6 +66,19 @@ final class EmissionHelper
      */
     public static function emit(array $urls, array $context): void
     {
+        $payload = self::preparePayload($urls, $context);
+        self::emitPrepared($payload['urls'], $payload['context'], true);
+    }
+
+    /**
+     * Capture extension results and request-local provenance without firing ECI.
+     *
+     * @param string[] $urls Urls.
+     * @param array<string,mixed> $context Context.
+     * @return array<string,mixed> Result.
+     */
+    public static function preparePayload(array $urls, array $context): array
+    {
         $context = self::normalizeContext($context);
         $hasOriginalTrustedSource = array_key_exists('trusted_source', $context);
         $originalTrustedSource = $hasOriginalTrustedSource
@@ -74,8 +87,7 @@ final class EmissionHelper
         $mode = self::resolveEmissionMode($context);
 
         if ($mode === self::GLOBAL_INVALIDATION) {
-            self::emitPrepared([], $context);
-            return;
+            return ['urls' => [], 'context' => self::buildCanonicalContext([], $context, $mode)];
         }
 
         $prepared = self::prepareEmissionUrls($urls, $context);
@@ -88,7 +100,12 @@ final class EmissionHelper
             }
         }
 
-        self::emitPrepared($prepared['all_urls'], $context);
+        $finalUrls = $prepared['all_urls'];
+        if (isset($context['pagination_urls']) && is_array($context['pagination_urls'])) {
+            $context['pagination_context'] = (array) ($context['pagination_context'] ?? [])
+                + ArchivePaginationUrlGenerator::getGeneratedContext($context['pagination_urls']);
+        }
+        return ['urls' => $finalUrls, 'context' => self::buildCanonicalContext($finalUrls, $context, $mode)];
     }
 
     /**
@@ -96,9 +113,10 @@ final class EmissionHelper
      *
      * @param array<int,string>   $urls Final URLs to emit.
      * @param array<string,mixed> $context Emission context payload.
+     * @param bool $contextCaptured Whether request-local provenance was already captured by preparePayload.
      * @return void
      */
-    public static function emitPrepared(array $urls, array $context): void
+    public static function emitPrepared(array $urls, array $context, bool $contextCaptured = false): void
     {
         $context = self::normalizeContext($context);
         $mode = self::resolveEmissionMode($context);
@@ -115,7 +133,7 @@ final class EmissionHelper
                 ? $context['pagination_context']
                 : [];
             $context['pagination_context'] = $providedPaginationContext
-                + ArchivePaginationUrlGenerator::getGeneratedContext($paginationUrls);
+                + ($contextCaptured ? [] : ArchivePaginationUrlGenerator::getGeneratedContext($paginationUrls));
         }
         if ($mode !== self::GLOBAL_INVALIDATION && $finalUrls === []) {
             Debug::log('eci_emission_skipped_empty_targeted', [

@@ -567,7 +567,7 @@ final class TaxonomyInvalidationListener
             }
 
             $resolver = LanguageResolverFactory::create();
-            $result = PurgeCoordinator::purgeTargets(
+            $result = PurgeCoordinator::prepareTargets(
                 [],
                 $archiveUrls,
                 $adapter,
@@ -585,7 +585,7 @@ final class TaxonomyInvalidationListener
                 ]
             );
 
-            $emittedUrls = $result['emitted_urls'] ?? [];
+            $emittedUrls = $result['candidate_emission_urls'] ?? $result['emitted_urls'] ?? [];
             if (empty($emittedUrls)) {
                 return;
             }
@@ -607,7 +607,7 @@ final class TaxonomyInvalidationListener
             ]);
             $emissionPayload = EmissionBuilder::build($trustedUrls, $emittedUrls);
 
-            EmissionHelper::emit($emissionPayload['urls'], [
+            PurgeCoordinator::submitPrepared($result, $emissionPayload['urls'], [
                 'source' => $adapter->getKey(),
                 'source_label' => $adapter->getLabel(),
                 'reason' => 'taxonomy_' . $reason,
@@ -728,7 +728,7 @@ final class TaxonomyInvalidationListener
             } elseif ($targetMode === 'all') {
                 $targetPostIds = array_merge(
                     $targetPostIds,
-                    $settingsRepository->getEffectivePostTypeTargetPageIds((string) $configuredPostType)
+                    $settingsRepository->getEffectivePostTypeTargetPageIds((string) $configuredPostType, $triggerLanguage)
                 );
             }
         }
@@ -850,7 +850,7 @@ final class TaxonomyInvalidationListener
             return true;
         }
 
-        $result = PurgeCoordinator::purgeTargets(
+        $result = PurgeCoordinator::prepareTargets(
             $targetPostIds,
             $archiveUrls,
             $adapter,
@@ -867,7 +867,7 @@ final class TaxonomyInvalidationListener
                 'archive_pagination_urls' => $termPaginationUrls,
             ]
         );
-        $purgedUrls = $result['emitted_urls'] ?? [];
+        $purgedUrls = $result['candidate_emission_urls'] ?? $result['emitted_urls'] ?? [];
         if (empty($purgedUrls)) {
             return false;
         }
@@ -935,7 +935,7 @@ final class TaxonomyInvalidationListener
             ])
         );
 
-        EmissionHelper::emit($emissionPayload['urls'], $context);
+        PurgeCoordinator::submitPrepared($result, $emissionPayload['urls'], $context);
         return true;
     }
 

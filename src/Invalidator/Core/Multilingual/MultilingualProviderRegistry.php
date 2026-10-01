@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Ekesto\CacheInvalidator\Core\Multilingual;
 
 use Ekesto\CacheInvalidator\Core\Contracts\MultilingualProviderInterface;
+use Ekesto\CacheInvalidator\Core\Contracts\PublishedContentLanguageProviderInterface;
 
 /**
  * Lite-safe holder for the active multilingual provider.
@@ -41,4 +42,19 @@ final class MultilingualProviderRegistry
 
         return self::$provider;
     }
+    /**
+     * Apply optional language policy to bulk discovery without changing explicit targets.
+     *
+     * @param int[] $postIds Discovered published IDs.
+     * @param string|null $language Trigger language, or current/default when absent.
+     * @return int[]
+     */
+    public static function filterPublishedContentIds(array $postIds, ?string $language = null): array
+    {
+        $provider = self::current();
+        return $provider instanceof PublishedContentLanguageProviderInterface
+            ? $provider->filterPublishedContentIds($postIds, $language)
+            : $postIds;
+    }
+
 }

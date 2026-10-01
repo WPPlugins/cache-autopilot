@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Ekesto\CacheInvalidator\Settings;
 
 use Ekesto\CacheInvalidator\Core\Config;
+use Ekesto\CacheInvalidator\Core\Multilingual\MultilingualProviderRegistry;
 use Ekesto\CacheInvalidator\Settings;
 
 /**
@@ -225,12 +226,13 @@ final class SettingsRepository
      * Returns effective target page IDs for a post type.
      *
      * @param string $postType
+     * @param string|null $language Captured trigger language.
      * @return int[]
      */
-    public function getEffectivePostTypeTargetPageIds(string $postType): array
+    public function getEffectivePostTypeTargetPageIds(string $postType, ?string $language = null): array
     {
         if (in_array($this->getPostTypeTargetMode($postType), ['all', 'full_flush'], true)) {
-            return $this->getAllPublishedPageIds();
+            return $this->getAllPublishedPageIds($language);
         }
 
         return $this->getPostTypeTargetPageIds($postType);
@@ -481,12 +483,13 @@ final class SettingsRepository
     /**
      * Resolve all published page IDs in default language context.
      *
+     * @param string|null $language Trigger language, or current/default when absent.
      * @return int[]
      */
-    public function getAllPublishedPageIds(): array
+    public function getAllPublishedPageIds(?string $language = null): array
     {
         if (is_array($this->publishedPageIdsCache)) {
-            return $this->publishedPageIdsCache;
+            return MultilingualProviderRegistry::filterPublishedContentIds($this->publishedPageIdsCache, $language);
         }
 
         $ids = get_posts([
@@ -505,7 +508,7 @@ final class SettingsRepository
 
         $ids = array_values(array_unique(array_map('absint', $ids)));
         $this->publishedPageIdsCache = array_values(array_filter($ids, static fn(int $id): bool => $id > 0));
-        return $this->publishedPageIdsCache;
+        return MultilingualProviderRegistry::filterPublishedContentIds($this->publishedPageIdsCache, $language);
     }
 
     /**

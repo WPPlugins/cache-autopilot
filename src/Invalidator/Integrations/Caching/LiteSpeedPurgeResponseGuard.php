@@ -1,0 +1,268 @@
+<?php
+declare(strict_types=1);
+
+namespace Ekesto\CacheInvalidator\Integrations\Caching;
+
+/**
+ * Whole-response guard. It never rolls back or trims an individual purge operation.
+ * Installed outside LiteSpeed's buffer, only on the internal bridge route.
+ */
+final class LiteSpeedPurgeResponseGuard
+{
+    public const HARD_BYTES = 12288;
+    public const SOFT_BYTES = 11264;
+    private const QUEUES = ['litespeed.purge.queue', 'litespeed.purge.queue2'];
+    private static bool $installed = false;
+    private static bool $active = false;
+    private static bool $closed = false;
+    private static bool $finalized = false;
+    private static bool $rejected = false;
+    private static bool $bodyWritten = false;
+    private static bool $shutdownStarted = false;
+    private static ?array $receipt = null;
+    private static int $hardBytes = self::HARD_BYTES;
+    private static ?array $ownership = null;
+
+    /**
+     * Called at plugins_loaded, before LiteSpeed starts its after_setup_theme buffer.
+     *
+     * @return void No return value.
+     */
+    public static function install(): void
+    {
+        if (self::$installed || headers_sent()) {
+            return;
+        }
+        $uri = isset($_SERVER['REQUEST_URI']) ? (string) $_SERVER['REQUEST_URI'] : '';
+        $route = isset($_GET['rest_route']) && is_string($_GET['rest_route']) ? $_GET['rest_route'] : '';
+        if (strpos($uri, '/internal/litespeed-purge') === false && strpos($route, '/internal/litespeed-purge') === false) {
+            return;
+        }
+        self::$installed = ob_start([self::class, 'filterOutput']);
+        add_filter('litespeed_buffer_after', [self::class, 'markFinalized'], PHP_INT_MAX);
+        // Global pre_update_option runs after the option-specific filter. Scope is authenticated batches only.
+        add_filter('pre_update_option', [self::class, 'protectNativeQueue'], PHP_INT_MAX, 3);
+        add_action('shutdown', [self::class, 'markShutdown'], -PHP_INT_MAX);
+    }
+
+    /**
+     * Calculate the internal ceiling and finalization margin; filters may only lower it.
+     *
+     * @return array<string,mixed> Result.
+     */
+    public static function budgets(): array
+    {
+        $filtered = apply_filters('ekesto_ci_litespeed_purge_response_bytes', self::HARD_BYTES);
+        $hard = max(1, min(self::HARD_BYTES, is_numeric($filtered) ? (int) $filtered : self::HARD_BYTES));
+        return ['hard' => $hard, 'soft' => max(1, $hard - min(1024, (int) ceil($hard / 12)))];
+    }
+
+    /**
+     * Enable protection only on a compatible, untouched authenticated response.
+     *
+     * @param int $hardBytes Hard bytes.
+     * @return bool Result.
+     */
+    public static function arm(int $hardBytes): bool
+    {
+        if (!self::$installed || self::$closed || headers_sent() || self::measure(headers_list())['bytes'] !== 0) {
+            return false;
+        }
+        if (!defined('LITESPEED_ON') || !LITESPEED_ON || defined('LITESPEED_DID_send_headers')) {
+            return false;
+        }
+        if (!class_exists('\LiteSpeed\Purge') || !is_callable(['\LiteSpeed\Purge', 'name'])
+            || !defined('\LiteSpeed\Purge::DB_QUEUE') || !defined('\LiteSpeed\Purge::DB_QUEUE2')
+            || [\LiteSpeed\Purge::name(\LiteSpeed\Purge::DB_QUEUE), \LiteSpeed\Purge::name(\LiteSpeed\Purge::DB_QUEUE2)] !== self::QUEUES) {
+            return false;
+        }
+        self::$hardBytes = max(1, min(self::HARD_BYTES, $hardBytes));
+        self::$active = true;
+        return true;
+    }
+
+    /**
+     * Keep native signal suppression enabled through the entire guarded request.
+     *
+     * @return bool Result.
+     */
+    public static function isActive(): bool
+    {
+        return self::$active;
+    }
+
+    /**
+     * Report whether further native operations can safely reach this response.
+     *
+     * @return bool Result.
+     */
+    public static function isClosed(): bool
+    {
+        return self::$closed;
+    }
+
+    /**
+     * Stage operation results for the final output-boundary decision.
+     *
+     * @param array<string,mixed> $receipt Receipt.
+     * @return void No return value.
+     */
+    public static function setReceipt(array $receipt): void
+    {
+        self::$receipt = $receipt;
+    }
+
+    /**
+     * Ownership is checked again at the actual response boundary, never exposed in JSON.
+     *
+     * @param string $jobId Job id.
+     * @param string $owner Owner.
+     * @param string $attempt Attempt.
+     * @return void No return value.
+     */
+    public static function setOwnership(string $jobId, string $owner, string $attempt): void
+    {
+        self::$ownership = [$jobId, $owner, $attempt];
+    }
+
+    /**
+     * Observe LiteSpeed's public post-finalization buffer callback.
+     *
+     * @param string $buffer Buffer.
+     * @return string Result.
+     */
+    public static function markFinalized(string $buffer): string
+    {
+        if (self::$active && defined('LITESPEED_DID_send_headers') && LITESPEED_DID_send_headers) {
+            self::$finalized = true;
+        }
+        return $buffer;
+    }
+
+    /**
+     * A forced buffer close before WP shutdown cannot issue a successful receipt.
+     *
+     * @return void No return value.
+     */
+    public static function markShutdown(): void
+    {
+        self::$shutdownStarted = true;
+    }
+
+    /**
+     * Preserve existing values; never clear or overwrite another request's native work.
+     *
+     * @param mixed $value Value.
+     * @param string $option Option.
+     * @param mixed $oldValue Old value.
+     * @return mixed Result.
+     */
+    public static function protectNativeQueue($value, string $option, $oldValue)
+    {
+        return self::$active && in_array($option, self::QUEUES, true) ? $oldValue : $value;
+    }
+
+    /**
+     * Count the actual serialized fields, including private sections, duplicates and CRLF.
+     *
+     * @param string[] $headers Headers.
+     * @return array<string,mixed> Result.
+     */
+    public static function measure(array $headers): array
+    {
+        $bytes = 0;
+        $fields = 0;
+        foreach ($headers as $header) {
+            if (preg_match('/^X-LiteSpeed-Purge(?:2)?:/i', (string) $header)) {
+                $bytes += strlen((string) $header) + 2;
+                ++$fields;
+            }
+        }
+        return ['bytes' => $bytes, 'fields' => $fields];
+    }
+
+    /**
+     * Pure final decision, also exercised by HTTP and standalone fixtures.
+     *
+     * @param array<string,mixed>|null $receipt Receipt.
+     * @param string[] $headers Headers.
+     * @param bool $finalized Finalized.
+     * @param int $hardBytes Hard bytes.
+     * @return array<string,mixed> Result.
+     */
+    public static function finalizeReceipt(?array $receipt, array $headers, bool $finalized, int $hardBytes): array
+    {
+        $measurement = self::measure($headers);
+        $receipt = $receipt ?? ['confirmed' => false, 'failure_reason' => 'premature_output'];
+        $receipt['final_bytes'] = $measurement['bytes'];
+        $receipt['finalized'] = $finalized;
+        if (empty($receipt['confirmed']) && isset($receipt['failure_reason'])) {
+            return $receipt;
+        }
+        if (!$finalized || $measurement['bytes'] === 0) {
+            $receipt['confirmed'] = false;
+            $receipt['failure_reason'] = $finalized ? 'missing_purge_header' : 'finalization_unobserved';
+        } elseif ($measurement['bytes'] > $hardBytes) {
+            $receipt['confirmed'] = false;
+            $receipt['failure_reason'] = 'header_overflow';
+        }
+        return $receipt;
+    }
+
+    /**
+     * Issue the final correlated receipt and strip every purge field on rejection.
+     *
+     * @param string $buffer Buffer.
+     * @param int $phase Phase.
+     * @return string Result.
+     */
+    public static function filterOutput(string $buffer, int $phase): string
+    {
+        if (!self::$active) {
+            if ($phase & PHP_OUTPUT_HANDLER_FINAL) {
+                self::$closed = true;
+            }
+            return $buffer;
+        }
+        self::$closed = true;
+        if (self::$bodyWritten) {
+            return '';
+        }
+        $receipt = self::finalizeReceipt(self::$receipt, headers_list(), self::$finalized, self::$hardBytes);
+        if (self::$ownership !== null) {
+            [$id, $owner, $attempt] = self::$ownership;
+            try {
+                $job = LiteSpeedPurgeJobStore::load($id);
+                $owned = $job !== null && LiteSpeedPurgeJobStore::owns($id, $owner) && ($job['attempt'] ?? '') === $attempt
+                    && $job['state'] === 'delivering' && $job['cursor'] === ($receipt['cursor'] ?? null);
+            } catch (\Throwable $error) {
+                $owned = false;
+            }
+            if (!$owned) {
+                $receipt['confirmed'] = false;
+                $receipt['failure_reason'] = 'ownership_lost_at_response';
+            }
+        }
+        if (headers_sent() || !($phase & PHP_OUTPUT_HANDLER_FINAL) || !self::$shutdownStarted) {
+            $receipt['confirmed'] = false;
+            $receipt['failure_reason'] = 'premature_output';
+            self::$rejected = true;
+        }
+        if (self::$rejected) {
+            $receipt['confirmed'] = false;
+        }
+        self::$bodyWritten = true;
+        if (headers_sent()) {
+            return (string) wp_json_encode($receipt);
+        }
+        if (empty($receipt['confirmed'])) {
+            // No accepted prefix: reject all purge fields in this response.
+            header_remove('X-LiteSpeed-Purge');
+            header_remove('X-LiteSpeed-Purge2');
+            status_header(422);
+        }
+        header_remove('Content-Length');
+        header('Content-Type: application/json; charset=UTF-8');
+        return (string) wp_json_encode($receipt);
+    }
+}

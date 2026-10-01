@@ -200,7 +200,7 @@ final class FormsInvalidationController
         }
 
         $resolver = LanguageResolverFactory::create();
-        $result = PurgeCoordinator::purgeTargets(
+        $result = PurgeCoordinator::prepareTargets(
             $postIds,
             [],
             $cacheAdapter,
@@ -215,7 +215,7 @@ final class FormsInvalidationController
                 'trigger_post_type' => '',
             ]
         );
-        $emittedUrls = $result['emitted_urls'] ?? [];
+        $emittedUrls = $result['candidate_emission_urls'] ?? $result['emitted_urls'] ?? [];
         $emittedCount = count($emittedUrls);
         $purgedDirectCount = count($result['purged_urls_directly'] ?? []);
         $purgeSkippedCount = count($result['purge_skipped_urls'] ?? []);
@@ -225,7 +225,7 @@ final class FormsInvalidationController
                 'outcome' => 'precise_noop',
                 'target_ids' => count($postIds),
                 'groups' => 0,
-                'emitted_urls' => $emittedCount,
+                'emitted_urls' => !empty($result['delivery_pending']) ? 0 : $emittedCount,
                 'purged_urls_directly' => $purgedDirectCount,
                 'purge_skipped_urls' => $purgeSkippedCount,
                 'intent' => 'presentation',
@@ -274,13 +274,14 @@ final class FormsInvalidationController
 
         $emissionPayload = EmissionBuilder::build((array) ($eventContext['trusted_urls'] ?? []), $emittedUrls);
         $eventContext['trusted_urls'] = $emissionPayload['trusted_urls'];
-        EmissionHelper::emit($emissionPayload['urls'], $eventContext);
+        $accepted = PurgeCoordinator::submitPrepared($result, $emissionPayload['urls'], $eventContext);
 
         return [
-            'outcome' => 'precise_emitted',
+            'outcome' => !empty($result['delivery_pending']) ? ($accepted ? 'precise_delivery_pending' : 'precise_delivery_failed') : 'precise_emitted',
+            'candidate_url_count' => $emittedCount,
             'target_ids' => count($postIds),
             'groups' => 0,
-            'emitted_urls' => $emittedCount,
+            'emitted_urls' => !empty($result['delivery_pending']) ? 0 : $emittedCount,
             'purged_urls_directly' => $purgedDirectCount,
             'purge_skipped_urls' => $purgeSkippedCount,
             'intent' => 'presentation',
@@ -350,12 +351,12 @@ final class FormsInvalidationController
             $contextPayload
         );
 
-        $emittedUrls = is_array($result['emitted_urls'] ?? null) ? $result['emitted_urls'] : [];
+        $emittedUrls = is_array($result['candidate_emission_urls'] ?? $result['emitted_urls'] ?? null) ? ($result['candidate_emission_urls'] ?? $result['emitted_urls']) : [];
         $emittedCount = count($emittedUrls);
         $purgedDirectCount = count((array) ($result['purged_urls_directly'] ?? []));
         $purgeSkippedCount = count((array) ($result['purge_skipped_urls'] ?? []));
         $targetIdsCount = count((array) (($result['targets']['post_ids'] ?? [])));
-        $outcome = $emittedCount > 0 ? 'fallback_emitted' : 'fallback_noop';
+        $outcome = !empty($result['delivery_pending']) ? (!empty($result['delivery_accepted']) ? 'fallback_delivery_pending' : 'fallback_delivery_failed') : ($emittedCount > 0 ? 'fallback_emitted' : 'fallback_noop');
         $outcomeContext = is_array($result['context'] ?? null) ? $result['context'] : [];
         $resolvedIntent = (string) ($outcomeContext['intent'] ?? 'presentation');
         $resolvedResolution = (string) ($outcomeContext['resolution'] ?? 'global_invalidation');
@@ -366,7 +367,7 @@ final class FormsInvalidationController
             'outcome' => $outcome,
             'target_ids' => $targetIdsCount,
             'groups' => 0,
-            'emitted_urls' => $emittedCount,
+            'emitted_urls' => !empty($result['delivery_pending']) ? 0 : $emittedCount,
             'purged_urls_directly' => $purgedDirectCount,
             'purge_skipped_urls' => $purgeSkippedCount,
             'intent' => $resolvedIntent,
