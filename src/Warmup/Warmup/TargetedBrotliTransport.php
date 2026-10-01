@@ -159,7 +159,7 @@ final class TargetedBrotliTransport
             'user-agent' => $userAgent,
             self::PROFILE_REQUEST_ARG => true,
             'headers' => [
-                'Accept' => 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+                'Accept' => 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
                 'Accept-Encoding' => 'gzip, deflate, br',
                 'Accept-Language' => 'en-US,en;q=0.9',
                 'Cache-Control' => 'no-cache',

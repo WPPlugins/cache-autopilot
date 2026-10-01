@@ -4,7 +4,7 @@ Tags: cache, cache purge, preload, cache clearing, performance
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.5.4
+Stable tag: 1.5.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -220,16 +220,10 @@ Yes. Free includes filters for post changes, options, widgets/sidebars, metadata
 
 Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.
 
-= 1.5.4 =
+= 1.5.5 =
 
-*Release Date: 1st October 2026*
+*Release Date: 2nd October 2026*
 
-* Enhancement: Optimized warmup log trigger labels.
-* Enhancement: Shortened the WP-Cron notice, improved spacing and added a link to the documentation.
-* Fix: Manual URL Exclusions are now reliably enforced across targeted and queued warmup requests.
-* Fix: Improved LiteSpeed Cache purge reliability for scheduled and asynchronous cache refreshes, ensuring purges complete before background preload begins.
-* Fix: Full warmups now start immediately when replacing a targeted warmup in the same request, avoiding unnecessary WP-Cron fallback.
-* Fix: Pending targeted URLs are now preserved when a full warmup replaces a targeted warmup, while continuing to respect Manual URL Exclusions.
-* [PRO] Fix: Multilingual fanout settings are now consistently respected across content, post-type and timed invalidation.
+* Fix: Improved LiteSpeed cache warmup so preloaded pages are more reliably available as cache hits for visitors.
 
 [View the full changelog](https://ekesto.github.io/cache-autopilot-site/docs/changelog/cache-autopilot/)

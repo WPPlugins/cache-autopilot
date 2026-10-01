@@ -1,6 +1,6 @@
 {
     "name": "ekesto-cache-invalidator",
-    "version": "1.5.4",
+    "version": "1.5.5",
     "scripts": {
         "start": "wp-scripts start",
         "build": "wp-scripts build",
