@@ -4,7 +4,7 @@ Tags: cache, cache purge, preload, cache clearing, performance
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.5.5
+Stable tag: 1.5.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -220,10 +220,10 @@ Yes. Free includes filters for post changes, options, widgets/sidebars, metadata
 
 Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.
 
-= 1.5.5 =
+= 1.5.6 =
 
-*Release Date: 2nd October 2026*
+*Release Date: 8th November 2026*
 
-* Fix: Improved LiteSpeed cache warmup so preloaded pages are more reliably available as cache hits for visitors.
+* Fix: Improved warmup request compatibility for more reliable cache preloading across browsers and caching environments.
 
 [View the full changelog](https://ekesto.github.io/cache-autopilot-site/docs/changelog/cache-autopilot/)

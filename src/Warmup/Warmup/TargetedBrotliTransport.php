@@ -145,7 +145,7 @@ final class TargetedBrotliTransport
     private static function requestArgs(int $timeoutSeconds, string $userAgentSuffix): array
     {
         $suffix = trim($userAgentSuffix);
-        $userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36';
+        $userAgent = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15';
         if ($suffix !== '') {
             $userAgent .= ' ' . $suffix;
         }
@@ -161,10 +161,6 @@ final class TargetedBrotliTransport
             'headers' => [
                 'Accept' => 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
                 'Accept-Encoding' => 'gzip, deflate, br',
-                'Accept-Language' => 'en-US,en;q=0.9',
-                'Cache-Control' => 'no-cache',
-                'Pragma' => 'no-cache',
-                'Upgrade-Insecure-Requests' => '1',
                 'Sec-Fetch-Dest' => 'document',
                 'Sec-Fetch-Mode' => 'navigate',
                 'Sec-Fetch-Site' => 'none',

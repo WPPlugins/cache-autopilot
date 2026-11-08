@@ -1,8 +1,8 @@
 <?php return array(
     'root' => array(
         'name' => 'ekesto/cache-autopilot',
-        'pretty_version' => '1.5.5',
-        'version' => '1.5.5.0',
+        'pretty_version' => '1.5.6',
+        'version' => '1.5.6.0',
         'reference' => null,
         'type' => 'wordpress-plugin',
         'install_path' => __DIR__ . '/../../',
@@ -11,8 +11,8 @@
     ),
     'versions' => array(
         'ekesto/cache-autopilot' => array(
-            'pretty_version' => '1.5.5',
-            'version' => '1.5.5.0',
+            'pretty_version' => '1.5.6',
+            'version' => '1.5.6.0',
             'reference' => null,
             'type' => 'wordpress-plugin',
             'install_path' => __DIR__ . '/../../',
