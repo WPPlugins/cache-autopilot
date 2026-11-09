@@ -1,6 +1,7 @@
 import { __, sprintf } from "@wordpress/i18n";
 import { useEffect, useMemo, useRef, useState } from "@wordpress/element";
-import { Button, Modal, RadioControl } from "@wordpress/components";
+import { Button, CheckboxControl, Modal, RadioControl } from "@wordpress/components";
+import { close } from "@wordpress/icons";
 
 import PageSelectionTable from "./PageSelectionTable";
 import SelectedPagesSummary from "./SelectedPagesSummary";
@@ -45,9 +46,11 @@ export default function PageTargetsSelector({
 }) {
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [searchTerm, setSearchTerm] = useState("");
+    const [showSelectedOnly, setShowSelectedOnly] = useState(false);
     const [draftSelectedIds, setDraftSelectedIds] = useState([]);
     const [lockedHeightPx, setLockedHeightPx] = useState(null);
     const modalContentRef = useRef(null);
+    const searchInputRef = useRef(null);
 
     const normalizedSelectedIds = useMemo(
         () => normalizePageIdList(selectedIds),
@@ -61,6 +64,7 @@ export default function PageTargetsSelector({
     const openModal = () => {
         setDraftSelectedIds([...normalizedSelectedIds]);
         setSearchTerm("");
+        setShowSelectedOnly(false);
         setLockedHeightPx(null);
         setIsModalOpen(true);
     };
@@ -93,17 +97,48 @@ export default function PageTargetsSelector({
             setLockedHeightPx(null);
         };
 
+        const handleKeyDown = (event) => {
+            const searchInput = searchInputRef.current;
+            if (
+                event.shiftKey &&
+                event.key === "F" &&
+                !event.altKey &&
+                !event.ctrlKey &&
+                !event.metaKey &&
+                searchInput
+            ) {
+                event.preventDefault();
+                searchInput.focus();
+                searchInput.select();
+            }
+        };
+
         window.addEventListener("resize", handleResize);
+        document.addEventListener("keydown", handleKeyDown);
 
         return () => {
             window.cancelAnimationFrame(frameId);
             window.removeEventListener("resize", handleResize);
+            document.removeEventListener("keydown", handleKeyDown);
         };
     }, [isModalOpen]);
 
-    const filteredPageRows = useMemo(
+    const searchResults = useMemo(
         () => fuzzySearchPages(availablePages, searchTerm),
         [availablePages, searchTerm],
+    );
+    const draftSelectedIdSet = useMemo(
+        () => new Set(draftSelectedIds),
+        [draftSelectedIds],
+    );
+    const filteredPageRows = useMemo(
+        () =>
+            showSelectedOnly
+                ? searchResults.filter(({ page }) =>
+                      draftSelectedIdSet.has(normalizePageId(page.id)),
+                  )
+                : searchResults,
+        [searchResults, showSelectedOnly, draftSelectedIdSet],
     );
 
     const filteredPages = filteredPageRows.map(({ page }) => page);
@@ -134,14 +169,23 @@ export default function PageTargetsSelector({
     const visibleIds = filteredPages
         .map((page) => normalizePageId(page?.id))
         .filter((pageId) => pageId !== null);
-    const visibleSelectedIds = visibleIds.filter((id) =>
-        draftSelectedIds.includes(id),
-    );
+    const visibleSelectedCount = visibleIds.filter((id) =>
+        draftSelectedIdSet.has(id),
+    ).length;
     const allSelected =
-        visibleIds.length > 0 && visibleSelectedIds.length === visibleIds.length;
+        visibleIds.length > 0 && visibleSelectedCount === visibleIds.length;
     const someSelected =
-        visibleSelectedIds.length > 0 &&
-        visibleSelectedIds.length < visibleIds.length;
+        visibleSelectedCount > 0 && visibleSelectedCount < visibleIds.length;
+    let emptyMessage = __("No pages found on this site.", "cache-autopilot");
+    if (showSelectedOnly && draftSelectedIds.length === 0) {
+        emptyMessage = __("No pages selected.", "cache-autopilot");
+    } else if (searchTerm.trim()) {
+        emptyMessage = showSelectedOnly
+            ? __("No selected pages match your search.", "cache-autopilot")
+            : __("No pages match your search.", "cache-autopilot");
+    } else if (showSelectedOnly) {
+        emptyMessage = __("None of the selected pages are in this list.", "cache-autopilot");
+    }
 
     return (
         <div className='eci-page-targets'>
@@ -217,6 +261,7 @@ export default function PageTargetsSelector({
                     className='ekesto-settings-modal ekesto-settings-modal--wide ekesto-settings-modal--page-selector'
                     title={__("Select pages", "cache-autopilot")}
                     onRequestClose={closeModal}
+                    shouldCloseOnEsc={false}
                 >
                     <div
                         ref={modalContentRef}
@@ -233,21 +278,52 @@ export default function PageTargetsSelector({
                                 : undefined
                         }
                     >
-                        <div className='ekesto-settings-modal__body'>
-                            <div className='ekesto-search-container'>
+                        <div className='eci-page-selector-toolbar'>
+                            <div className='eci-page-selector-toolbar__search'>
                                 <input
+                                    ref={searchInputRef}
                                     type='text'
-                                    className='ekesto-search-container__input'
-                                    placeholder={__("Search pages", "cache-autopilot")}
+                                    aria-label={__("Search pages", "cache-autopilot")}
+                                    aria-keyshortcuts='Shift+F'
+                                    placeholder={__("Search (Shift + F)", "cache-autopilot")}
                                     value={searchTerm}
-                                    onChange={(event) =>
-                                        setSearchTerm(event.target.value)
-                                    }
+                                    onChange={(event) => setSearchTerm(event.target.value)}
                                 />
+                                {searchTerm !== "" && (
+                                    <Button
+                                        className='eci-page-selector-toolbar__clear-search'
+                                        type='button'
+                                        size='compact'
+                                        icon={close}
+                                        iconSize={16}
+                                        label={__("Clear search", "cache-autopilot")}
+                                        onClick={() => {
+                                            setSearchTerm("");
+                                            searchInputRef.current?.focus();
+                                        }}
+                                    />
+                                )}
                             </div>
-
+                            <CheckboxControl
+                                label={__("Show only selected pages", "cache-autopilot")}
+                                checked={showSelectedOnly}
+                                onChange={setShowSelectedOnly}
+                                __nextHasNoMarginBottom
+                            />
+                            <Button
+                                type='button'
+                                variant='secondary'
+                                isDestructive
+                                disabled={draftSelectedIds.length === 0}
+                                onClick={() => setDraftSelectedIds([])}
+                            >
+                                {__("Clear selection", "cache-autopilot")}
+                            </Button>
+                        </div>
+                        <div className='ekesto-settings-modal__body'>
                             <PageSelectionTable
                                 pages={filteredPages}
+                                emptyMessage={emptyMessage}
                                 selectedIds={draftSelectedIds}
                                 allSelected={allSelected}
                                 someSelected={someSelected}

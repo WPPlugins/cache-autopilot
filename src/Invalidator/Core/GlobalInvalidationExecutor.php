@@ -62,6 +62,7 @@ final class GlobalInvalidationExecutor
      * @param string|null                    $triggerLanguage Trigger language code.
      * @param string                         $reason Invalidation reason.
      * @param array<string,mixed>            $context Trigger context payload.
+     * @param bool                          $requirePurge Whether a failed purge must prevent emission.
      * @return array<string,mixed>
      */
     public static function executeGlobalInvalidation(
@@ -69,7 +70,8 @@ final class GlobalInvalidationExecutor
         ?LanguageResolverInterface $resolver,
         ?string $triggerLanguage,
         string $reason,
-        array $context = []
+        array $context = [],
+        bool $requirePurge = false
     ): array {
         $reason = sanitize_key($reason);
         if ($reason === '') {
@@ -110,9 +112,9 @@ final class GlobalInvalidationExecutor
             : $adapter->purgeAll();
         self::markGlobalInvalidationRun();
 
-        if ($httpDeliveryRequired && !$fullPurgeExecuted) {
+        if (($httpDeliveryRequired || $requirePurge) && !$fullPurgeExecuted) {
             $failureOutcome = self::buildOutcomePayload(
-                'litespeed_http_delivery_failed',
+                $httpDeliveryRequired ? 'litespeed_http_delivery_failed' : 'full_purge_failed',
                 $adapter,
                 $baseContext,
                 [],

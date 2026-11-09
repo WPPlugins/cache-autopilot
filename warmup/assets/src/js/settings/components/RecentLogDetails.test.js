@@ -33,7 +33,7 @@ describe("formatEventErrorHint", () => {
     });
 });
 
-describe("RecentLogDetails paging", () => {
+describe("RecentLogDetails", () => {
     let container;
     let root;
 
@@ -50,6 +50,41 @@ describe("RecentLogDetails paging", () => {
         await act(async () => root.unmount());
         container.remove();
         jest.useRealTimers();
+    });
+
+    it("shows a neutral WooCommerce reason below the URL", async () => {
+        const results = [
+            "skipped_woocommerce_page",
+            "skipped_membership_miss",
+            "warmed",
+            "failed",
+            "pagination_not_found",
+        ];
+        const log = {
+            id: 7,
+            status: "finished",
+            event_rows: results.map((result, index) => ({
+                url: `https://example.test/page-${index}/`,
+                result,
+                error: result === "skipped_membership_miss" ? "stale_sitemap_membership" : "",
+            })),
+        };
+
+        await act(async () => root.render(<RecentLogDetails log={log} detailsId="details-7" />));
+
+        const labels = Array.from(container.querySelectorAll(".ecw-log-table__result-pill"));
+        expect(labels.map((label) => label.textContent)).toEqual([
+            "Skipped", "Skipped", "Warmed", "Failed", "Not found",
+        ]);
+        const urlCell = labels[0].closest("tr").querySelector(".ecw-log-table__url-cell");
+        const skipReason = urlCell.querySelector(".description");
+        expect(urlCell.firstChild.textContent).toBe("https://example.test/page-0/");
+        expect(skipReason.textContent).toBe("Cache disabled");
+        expect(skipReason.style.color).toBe("inherit");
+        expect(labels[1].closest("tr").querySelector(".description")?.textContent).toContain(
+            "no longer present in the current sitemap membership cache",
+        );
+        expect(container.textContent.match(/Cache disabled/g)).toHaveLength(1);
     });
 
     it("refreshes loaded results and keeps them through a details remount", async () => {

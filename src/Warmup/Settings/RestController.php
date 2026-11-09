@@ -925,16 +925,16 @@ final class RestController
             return $availableNotWarmed;
         }
 
-        $paginationNotFound = 0;
+        $neutralNotWarmed = 0;
         foreach (self::extractLogEventRows($details) as $eventRow) {
-            if (($eventRow['result'] ?? '') === 'pagination_not_found') {
-                $paginationNotFound++;
+            if (in_array(($eventRow['result'] ?? ''), ['pagination_not_found', 'skipped_woocommerce_page'], true)) {
+                $neutralNotWarmed++;
             }
         }
 
         $failedUrls = max(0, (int) ($row['failed_urls'] ?? 0));
 
-        return min($availableNotWarmed, $failedUrls + $paginationNotFound);
+        return min($availableNotWarmed, $failedUrls + $neutralNotWarmed);
     }
 
     /**

@@ -1,24 +1,35 @@
 @use "variables" as *;
 
-.ekesto-search-container {
-    position: absolute;
-    background: #fff;
-    left: 0;
-    right: 0;
-    top: 70px;
-    z-index: 10;
-    padding-left: 32px;
-    padding-bottom: 10px;
-    @media screen and (min-width:783px) {
-        left: 50%;
-        right: auto;
-        transform: translateX(-50%);
-        top: 18px;
-        padding-left: 0;
-        padding-bottom: 0;
+.eci-page-selector-toolbar {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: $spacing-sm $spacing-lg;
+    padding-block: $spacing-md;
+
+    &__search {
+        position: relative;
+        flex: 1 1 220px;
+        min-width: 0;
+
+        @media screen and (max-width: 600px) {
+            flex-basis: 100%;
+        }
+
+        input {
+            width: 100%;
+            min-height: 36px;
+            margin: 0;
+            padding-inline-end: 36px;
+        }
     }
-    &__input {
-        border-radius: 2px !important;
+
+    .eci-page-selector-toolbar__clear-search {
+        position: absolute;
+        inset-inline-end: 3px;
+        inset-block-start: 50%;
+        transform: translateY(-50%);
     }
 }
 

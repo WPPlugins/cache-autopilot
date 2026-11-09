@@ -1,29 +1,29 @@
+import { CheckboxControl } from "@wordpress/components";
+import { useMemo } from "@wordpress/element";
 import { __ } from "@wordpress/i18n";
-import { useRef, useEffect, useMemo } from "@wordpress/element";
 import PageRow from "./PageRow";
 
 
 /**
  * Custom 4-column table: checkbox | title | URL | status (no ID column).
  */
-export default function PageSelectionTable({ pages, selectedIds, onToggle, allSelected, someSelected, onSelectAll, highlightByPageId }) {
-    const selectAllRef = useRef(null);
+export default function PageSelectionTable({
+    pages,
+    emptyMessage,
+    selectedIds,
+    onToggle,
+    allSelected,
+    someSelected,
+    onSelectAll,
+    highlightByPageId,
+}) {
     const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
-    // Set indeterminate state on checkbox (not possible via JSX)
-    useEffect(() => {
-        if (selectAllRef.current) {
-            selectAllRef.current.indeterminate = someSelected;
-        }
-    }, [someSelected]);
-
     if (pages.length === 0) {
-        return <p>{__("No pages found on this site.", "cache-autopilot")}</p>;
+        return <p role='status' className='eci-table__empty'>{emptyMessage}</p>;
     }
 
-    const handleSelectAllChange = (e) => {
-        onSelectAll(e.target.checked);
-    };
+    const selectAllLabel = __("Select/deselect all visible pages", "cache-autopilot");
 
     return (
         <div className='ekesto-responsive-table-container'>
@@ -32,15 +32,13 @@ export default function PageSelectionTable({ pages, selectedIds, onToggle, allSe
                     <thead>
                         <tr>
                             <th>
-                                <input
-                                    ref={selectAllRef}
-                                    type='checkbox'
+                                <CheckboxControl
                                     checked={allSelected}
-                                    onChange={handleSelectAllChange}
-                                    title={__(
-                                        "Select/deselect all visible pages",
-                                        "cache-autopilot",
-                                    )}
+                                    indeterminate={someSelected}
+                                    onChange={onSelectAll}
+                                    aria-label={selectAllLabel}
+                                    title={selectAllLabel}
+                                    __nextHasNoMarginBottom
                                 />
                             </th>
                             <th>{__("Page Title", "cache-autopilot")}</th>

@@ -69,7 +69,7 @@ const formatResultLabel = (result) => {
         return __("Queued", "cache-autopilot");
     }
 
-    if (normalized === "skipped_membership_miss") {
+    if (normalized === "skipped_membership_miss" || normalized === "skipped_woocommerce_page") {
         return __("Skipped", "cache-autopilot");
     }
 
@@ -441,6 +441,11 @@ export default function RecentLogDetails({ log, detailsId, detailView, setDetail
                                         </td>
                                         <td className='ecw-log-table__url-cell'>
                                             {eventRow.url}
+                                            {eventRow.result === "skipped_woocommerce_page" ? (
+                                                <div className='description' style={{ color: "inherit" }}>
+                                                    {__("Cache disabled", "cache-autopilot")}
+                                                </div>
+                                            ) : null}
                                             {formatEventErrorHint(eventRow.error, eventRow.result) ? (
                                                 <div className='description'>
                                                     {formatEventErrorHint(eventRow.error, eventRow.result)}

@@ -644,15 +644,53 @@ final class InvalidationEngine
     }
 
     /**
+     * Route a verified live promotion through the existing post or structural pipeline.
+     *
+     * @param \WP_Post $post Published document.
+     * @return void
+     */
+    public static function handleElementorPromotion(\WP_Post $post): void
+    {
+        if (!InvalidatorRuntime::settingsRepository()->isInvalidationEnabled() || $post->post_status !== 'publish') {
+            return;
+        }
+
+        if (!self::routeStructuralTrigger($post, 'elementor_mcp_publish')) {
+            self::invalidateForPost($post, 'update_published');
+        }
+    }
+
+    /**
+     * Route a committed popup display-settings change using its existing assignments.
+     *
+     * @param int $postId Published popup ID.
+     * @return void
+     */
+    public static function handleElementorPopupSettingsChange(int $postId): void
+    {
+        if (!InvalidatorRuntime::settingsRepository()->isInvalidationEnabled()) {
+            return;
+        }
+
+        $post = get_post($postId);
+        if ($post instanceof \WP_Post && $post->post_status === 'publish'
+            && self::resolveElementorPresentationTemplateType($post) === 'popup'
+        ) {
+            self::routeStructuralTrigger($post, 'elementor_popup_settings', ['require_resolved_conditions' => true]);
+        }
+    }
+
+    /**
      * Handle Elementor condition meta writes for presentation templates.
      *
      * @param mixed $metaId Meta row ID.
      * @param mixed $postId Post ID.
      * @param mixed $metaKey Meta key.
      * @param mixed $metaValue Meta value.
+     * @param mixed $beforeWrite Conditions observed before this metadata write.
      * @return void
      */
-    public static function handleElementorConditionsMetaChange($metaId, $postId, $metaKey, $metaValue): void
+    public static function handleElementorConditionsMetaChange($metaId, $postId, $metaKey, $metaValue, $beforeWrite = null): void
     {
         unset($metaId, $metaValue);
 
@@ -726,7 +764,7 @@ final class InvalidationEngine
             'generic_lifecycle_must_stop' => false,
         ]);
 
-        $previous = self::getStoredConditions($postId);
+        $previous = self::getStoredConditions($postId) ?: self::normalizeElementorConditions($beforeWrite);
         $hash = $dedupeState['hash'];
         $hashKey = $dedupeState['hash_key'];
 
@@ -977,10 +1015,8 @@ final class InvalidationEngine
             return false;
         }
 
-        if (
-            sanitize_key($source) !== 'elementor_conditions_meta'
-            && self::shouldSkipDuplicateEvent((int) $post->ID, $route['event_key'])
-        ) {
+        $committedChange = in_array($source, ['elementor_conditions_meta', 'elementor_mcp_publish', 'elementor_popup_settings'], true);
+        if (!$committedChange && self::shouldSkipDuplicateEvent((int) $post->ID, $route['event_key'])) {
             LifecycleProbe::log('route_structural_trigger', $post, [
                 'hook_name' => $source,
                 'structural_classification_result' => $route,
@@ -999,7 +1035,7 @@ final class InvalidationEngine
             'hook_name' => $source,
             'structural_classification_result' => $route,
             'dedupe_decisions' => [
-                'structural' => sanitize_key($source) === 'elementor_conditions_meta' ? 'bypassed_for_conditions_meta' : 'claim',
+                'structural' => $committedChange ? 'bypassed_for_committed_change' : 'claim',
                 'event_key' => $route['event_key'],
             ],
             'invalidation_emitted' => false,
@@ -1104,10 +1140,8 @@ final class InvalidationEngine
             $reason = 'first_publish_settlement_pending';
         } elseif (in_array($source, self::ELEMENTOR_PRESENTATION_EARLY_SOURCES, true)) {
             $reason = 'early_source';
-        } elseif (
-            $includeMetaSeen
-            && $source !== 'elementor_conditions_meta'
-            && $metaSeen
+        } elseif ($includeMetaSeen && $metaSeen
+            && !in_array($source, ['elementor_conditions_meta', 'elementor_mcp_publish', 'elementor_popup_settings'], true)
         ) {
             $reason = 'meta_seen';
         }
@@ -3083,7 +3117,7 @@ final class InvalidationEngine
         $effective = array_values(array_unique(array_merge($previous, $current)));
 
         if (empty($effective)) {
-            return true;
+            return empty($context['require_resolved_conditions']);
         }
 
         if ($effective === $current) {

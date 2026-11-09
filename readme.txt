@@ -4,17 +4,17 @@ Tags: cache, cache purge, preload, cache clearing, performance
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.5.6
+Stable tag: 1.5.7
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Automatically refreshes affected cached pages after WordPress changes — without manual cache clearing.
+Keep WordPress cache fresh: automatically find, purge and preload affected pages through your existing cache plugin.
 
 == Description ==
 
 **Stop manually clearing cache after WordPress changes.**
 
-Cache Autopilot works with your existing supported cache plugin. When something changes in WordPress, it determines which frontend pages are affected, tells your cache plugin to purge those pages, and preloads them again in the background.
+A changed post, template or shared block can affect pages you never edited. Cache Autopilot finds those affected pages, asks your existing supported cache plugin to purge them, and preloads them safely in the background.
 
 Unaffected pages stay cached where possible.
 
@@ -104,7 +104,7 @@ Full warmups can rebuild the site after broader cache purges, while targeted war
 
 PRO adds deeper awareness for sites where content is reused through builders, relationships or multiple languages:
 
-* **[Elementor](https://wpcacheautopilot.com/docs/supported-integrations/#elementor)** — Elementor 4.3 ready. Supports reusable Components, Global Widgets, Saved Templates, Theme Builder templates, Loop Items, Popups, nested references, Display Conditions, Atomic Default Styles and Elementor MCP workflows.
+* **[Elementor](https://wpcacheautopilot.com/docs/supported-integrations/#elementor)** — Elementor 4.4 compatible. Supports reusable Components, Global Widgets, Saved Templates, Theme Builder templates, Loop Items, Popups, nested references, Display Conditions, Atomic Default Styles and Elementor MCP workflows.
   * [Watch targeted cache refresh for Elementor in action](https://www.youtube.com/watch?v=VfUHFH6KgyY)
 * **[ACF relationships](https://wpcacheautopilot.com/docs/supported-integrations/#advanced-custom-fields-acf)** — follow ACF relationship and post object fields to refresh connected content.
 * **Advanced content relationships** — extend refresh propagation to custom relationship models and data structures.
@@ -220,10 +220,15 @@ Yes. Free includes filters for post changes, options, widgets/sidebars, metadata
 
 Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.
 
-= 1.5.6 =
+= 1.5.7 =
 
-*Release Date: 8th November 2026*
+*Release Date: 9th November 2026*
 
-* Fix: Improved warmup request compatibility for more reliable cache preloading across browsers and caching environments.
+* Enhancement: Find target pages with Shift+F, filter your selection, and clear it in one click.
+* Enhancement: The page selection modal now stays open when pressing Esc, preventing accidental loss of changes.
+* Fix: Skip WooCommerce Cart, Checkout, and My Account pages during warmup.
+* [PRO] Enhancement: **Elementor 4.4 compatibility** — tested with the stable release, including Atomic Components, Carousels, Loop Templates, and MCP workflows.
+* [PRO] Fix: More reliable targeted cache refresh for Elementor publications, restored revisions, popup settings, and Theme Builder assignments.
+* [PRO] Fix: Explicit Elementor cache clearing now purges the page cache before background preload begins.
 
 [View the full changelog](https://ekesto.github.io/cache-autopilot-site/docs/changelog/cache-autopilot/)

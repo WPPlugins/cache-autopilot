@@ -1,14 +1,14 @@
 <?php
 /**
  * Plugin Name: Cache Autopilot
- * Description: Automatically refreshes affected cached pages after WordPress changes — without manual cache clearing.
+ * Description: Keep WordPress cache fresh: automatically find, purge and preload affected pages through your existing cache plugin.
  * Requires at least: 6.5
  * Requires PHP: 8.0
  * License: GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  * Author: ekesto
  * Author URI: https://ekesto.com
- * Version: 1.5.6
+ * Version: 1.5.7
  * Text Domain: cache-autopilot
  * Domain Path: /languages
  */

@@ -572,6 +572,7 @@ final class Runner
             return;
         }
 
+        $wooCommerceExclusions = self::resolveWooCommercePageExclusions();
         $userAgent = Repository::getString('advanced.user_agent');
         if ($userAgent === '') {
             $userAgent = Settings::DEFAULT_USER_AGENT;
@@ -683,7 +684,14 @@ final class Runner
             $membershipResult = Sitemap::inspectCachedMembership($url);
             $membership = $membershipResult['membership'] ?? null;
             $membershipLabel = is_bool($membership) ? ($membership ? 'true' : 'false') : 'null';
-            if (!$isTrusted && ($membershipResult['membership'] ?? null) === false) {
+            if (isset($wooCommerceExclusions[$membershipResult['canonical_url'] ?? ''])) {
+                // With no HTTP attempt, omit ms so this row does not enter transport telemetry.
+                $result = [
+                    'url' => $url,
+                    'result' => 'skipped_woocommerce_page',
+                ];
+                $skipped++;
+            } elseif (!$isTrusted && $membership === false) {
                 Debug::verbose('runner_prune_decision', [
                     'run_id' => $runId,
                     'mode' => $runMode,
@@ -732,7 +740,11 @@ final class Runner
 
             $details[] = $result;
 
-            if (in_array(($result['result'] ?? ''), ['skipped_membership_miss', 'pagination_not_found'], true)) {
+            if (in_array(($result['result'] ?? ''), [
+                'skipped_woocommerce_page',
+                'skipped_membership_miss',
+                'pagination_not_found',
+            ], true)) {
                 // Neutral outcomes advance the queue without counting as warm or failed.
             } elseif (!empty($result['ok'])) {
                 $warmed++;
@@ -967,6 +979,57 @@ final class Runner
             }
         }
 
+    }
+
+    /**
+     * Resolve the configured WooCommerce pages that have a distinct warmup URL.
+     *
+     * @return array<string,true> Canonical URLs to skip in this worker invocation.
+     */
+    private static function resolveWooCommercePageExclusions(): array
+    {
+        if (!function_exists('wc_get_page_id')) {
+            return [];
+        }
+
+        $shopId = wc_get_page_id('shop');
+        $frontPageId = get_option('show_on_front') === 'page' ? (int) get_option('page_on_front') : 0;
+        $protectedUrls = array_fill_keys([
+            Sitemap::canonicalizeUrl(home_url('/')),
+            Sitemap::canonicalizeUrl($shopId > 0 ? (string) get_permalink($shopId) : ''),
+            Sitemap::canonicalizeUrl((string) get_post_type_archive_link('product')),
+        ], true);
+
+        $excluded = [];
+        foreach (['cart', 'checkout', 'myaccount'] as $role) {
+            $pageId = wc_get_page_id($role);
+            if ($pageId <= 0 || $pageId === $shopId || $pageId === $frontPageId) {
+                continue;
+            }
+
+            $page = get_post($pageId);
+            if (!$page instanceof \WP_Post || $page->post_type !== 'page' || $page->post_status !== 'publish') {
+                continue;
+            }
+
+            $permalink = get_permalink($page);
+            if (!is_string($permalink) || wp_parse_url($permalink, PHP_URL_QUERY) !== null) {
+                // Warmup strips queries, so a query-based permalink cannot identify this page safely.
+                continue;
+            }
+
+            $path = wp_parse_url($permalink, PHP_URL_PATH);
+            if (!is_string($path) || trim($path, '/') === '') {
+                continue;
+            }
+
+            $canonical = Sitemap::canonicalizeUrl($permalink);
+            if ($canonical !== '' && !isset($protectedUrls[$canonical])) {
+                $excluded[$canonical] = true;
+            }
+        }
+
+        return $excluded;
     }
 
     /**

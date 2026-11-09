@@ -43,15 +43,23 @@
 }
 
 .ekesto-settings-modal--page-selector {
+    // Match the WordPress modal header's 24px inset, with room for narrow screens.
+    --eci-page-selector-inset: clamp(16px, 4vw, 24px);
+
+    .components-modal__header,
+    .eci-page-selector-toolbar,
+    .ekesto-settings-modal__body,
+    .ekesto-settings-modal__actions {
+        padding-inline: var(--eci-page-selector-inset);
+    }
+
     .ekesto-settings-modal__content--height-locked {
         height: var(--eci-page-selector-modal-height);
         max-height: var(--eci-page-selector-modal-height);
     }
-    .ekesto-responsive-table-container {
-        padding-top: 60px;
-        @media screen and (min-width:783px) {
-            padding-top: 0;
-        }
+
+    .ekesto-settings-modal__body {
+        padding-top: 0;
     }
 }
 
