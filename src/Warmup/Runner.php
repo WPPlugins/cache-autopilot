@@ -1661,14 +1661,15 @@ final class Runner
             $fallbackReason = $skipReason;
         }
 
-        if (!empty($brotliResponse['ok'])) {
+        $urlRejected = ($brotliResponse['error'] ?? '') === 'url_rejected';
+        if (!empty($brotliResponse['ok']) || $urlRejected) {
             $effectiveMs = (int) round((microtime(true) - $requestStart) * 1000);
             $result = [
                 'url' => $url,
-                'ok' => true,
+                'ok' => !$urlRejected,
                 'code' => (int) ($brotliResponse['code'] ?? 0),
                 'ms' => $effectiveMs,
-                'error' => '',
+                'error' => $urlRejected ? 'url_rejected' : '',
                 'lscache' => (string) ($brotliResponse['lscache'] ?? ''),
                 'lscache_ctrl' => (string) ($brotliResponse['lscache_ctrl'] ?? ''),
                 'lscache_tag' => '',
@@ -1686,10 +1687,10 @@ final class Runner
             ] + $brotliDefaults;
 
             $result['brotli_attempted'] = !empty($brotliResponse['attempted']);
-            $result['brotli_ok'] = true;
+            $result['brotli_ok'] = !$urlRejected;
             $result['brotli_code'] = (int) ($brotliResponse['code'] ?? 0);
             $result['brotli_ms'] = (int) ($brotliResponse['ms'] ?? 0);
-            $result['brotli_error'] = '';
+            $result['brotli_error'] = (string) ($brotliResponse['error'] ?? '');
             $result['brotli_redirects'] = (int) ($brotliResponse['redirects'] ?? 0);
             $result['brotli_final_url'] = (string) ($brotliResponse['final_url'] ?? '');
             $result['brotli_content_encoding'] = (string) ($brotliResponse['content_encoding'] ?? '');
@@ -1702,7 +1703,7 @@ final class Runner
             $result['brotli_lscache_vary'] = (string) ($brotliResponse['lscache_vary'] ?? '');
             $result['brotli_skip_reason'] = '';
 
-            Debug::verbose('Runner warm', [
+            Debug::verbose($urlRejected ? 'Runner warm URL rejected' : 'Runner warm', [
                 'url' => $url,
                 'mode' => $runMode,
                 'transport_used' => $result['transport_used'],
@@ -1742,11 +1743,11 @@ final class Runner
             'sslverify' => true,
         ];
 
-        $res = wp_remote_get($url, $args);
+        $res = wp_safe_remote_get($url, $args);
         $wpMs = (int) round((microtime(true) - $wpStart) * 1000);
 
         if (is_wp_error($res)) {
-            $error = $res->get_error_message();
+            $error = TargetedBrotliTransport::isUrlRejection($res) ? 'url_rejected' : $res->get_error_message();
             $result = [
                 'url' => $url,
                 'ok' => false,

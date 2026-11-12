@@ -264,7 +264,7 @@ final class Sitemap
      */
     private static function fetchXml(string $url): array
     {
-        $response = wp_remote_get($url, [
+        $response = wp_safe_remote_get($url, [
             'timeout' => 15,
             'redirection' => 5,
             'headers' => [

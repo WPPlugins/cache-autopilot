@@ -68,6 +68,7 @@ export default function App() {
         ? window.EkestoCacheWarmup.pluginVersion
         : "";
     const isPremium = window.EkestoCacheWarmup?.isPremium === true;
+    const cachePluginSetupUrl = window.EkestoCacheWarmup?.cachePluginSetupUrl;
     const defaults = window.EkestoCacheWarmup?.defaults || {};
     const initial = window.EkestoCacheWarmup?.initial || defaults;
     const [options, setOptions] = useState(initial);
@@ -1062,6 +1063,7 @@ export default function App() {
                                 __("v%s", "cache-autopilot"),
                                 pluginVersion,
                             )}
+                            <small className='wp-exclude-emoji' aria-hidden='true'>&nbsp;↗</small>
                         </a>
                     </span>
                     <span
@@ -1078,8 +1080,29 @@ export default function App() {
                             rel='noopener noreferrer'
                         >
                             {__("Docs", "cache-autopilot")}
+                            <small className='wp-exclude-emoji' aria-hidden='true'>&nbsp;↗</small>
                         </a>
                     </span>
+                    {typeof cachePluginSetupUrl === "string" && cachePluginSetupUrl && (
+                        <>
+                            <span
+                                className='ekesto-plugin-meta__separator'
+                                aria-hidden='true'
+                            >
+                                {"|"}
+                            </span>
+                            <span className='ekesto-plugin-meta__link'>
+                                <a
+                                    href={cachePluginSetupUrl}
+                                    target='_blank'
+                                    rel='noopener noreferrer'
+                                >
+                                    {__("Cache plugin setup", "cache-autopilot")}
+                                    <small className='wp-exclude-emoji' aria-hidden='true'>&nbsp;↗</small>
+                                </a>
+                            </span>
+                        </>
+                    )}
                 </div>
             </div>
 

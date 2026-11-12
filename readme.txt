@@ -4,7 +4,7 @@ Tags: cache, cache purge, preload, cache clearing, performance
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.5.7
+Stable tag: 1.5.8
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -14,7 +14,7 @@ Keep WordPress cache fresh: automatically find, purge and preload affected pages
 
 **Stop manually clearing cache after WordPress changes.**
 
-A changed post, template or shared block can affect pages you never edited. Cache Autopilot finds those affected pages, asks your existing supported cache plugin to purge them, and preloads them safely in the background.
+A changed post, template or synced pattern can affect pages you never edited. Cache Autopilot finds those affected pages, asks your existing supported cache plugin to purge them, and preloads them safely in the background.
 
 Unaffected pages stay cached where possible.
 
@@ -220,15 +220,14 @@ Yes. Free includes filters for post changes, options, widgets/sidebars, metadata
 
 Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.
 
-= 1.5.7 =
+= 1.5.8 =
 
-*Release Date: 9th November 2026*
+*Release Date: 12th November 2026*
 
-* Enhancement: Find target pages with Shift+F, filter your selection, and clear it in one click.
-* Enhancement: The page selection modal now stays open when pressing Esc, preventing accidental loss of changes.
-* Fix: Skip WooCommerce Cart, Checkout, and My Account pages during warmup.
-* [PRO] Enhancement: **Elementor 4.4 compatibility** — tested with the stable release, including Atomic Components, Carousels, Loop Templates, and MCP workflows.
-* [PRO] Fix: More reliable targeted cache refresh for Elementor publications, restored revisions, popup settings, and Theme Builder assignments.
-* [PRO] Fix: Explicit Elementor cache clearing now purges the page cache before background preload begins.
+* Enhancement: The page selection modal now stays open when the modal overlay is clicked, preventing accidental loss of changes.
+- Enhancement: Added a one-time admin notice linking to recommended settings for the active cache plugin, plus a permanent "Cache plugin setup" link in both Cache Invalidator and Cache Warmup.
+* Security: Validate destination URLs and redirects for sitemap downloads and cache warmup requests.
+* Fix: Prevent unnecessary cache refreshes when pending comments or WooCommerce reviews are added or edited. Approved comments and changes to public visibility continue to refresh affected pages.
+* Fix: Refresh affected pages after permanent comment deletion, once WordPress has updated comment counts and threaded replies.
 
 [View the full changelog](https://ekesto.github.io/cache-autopilot-site/docs/changelog/cache-autopilot/)

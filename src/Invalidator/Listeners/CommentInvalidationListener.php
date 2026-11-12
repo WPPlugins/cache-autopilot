@@ -32,7 +32,6 @@ final class CommentInvalidationListener
         add_action('wp_insert_comment', [self::class, 'handleInsertComment'], 25, 2);
         add_action('edit_comment', [self::class, 'handleEditComment'], 25, 2);
         add_action('transition_comment_status', [self::class, 'handleTransitionCommentStatus'], 25, 3);
-        add_action('delete_comment', [self::class, 'handleDeleteComment'], 25, 2);
     }
 
     /**
@@ -44,8 +43,9 @@ final class CommentInvalidationListener
      */
     public static function handleInsertComment(int $commentId, \WP_Comment $comment): void
     {
-        unset($comment);
-        self::invalidateForComment($commentId, 'comment_insert');
+        if (self::isApprovedStatus((string) $comment->comment_approved)) {
+            self::invalidateForComment($commentId, $comment, 'comment_insert');
+        }
     }
 
     /**
@@ -58,7 +58,10 @@ final class CommentInvalidationListener
     public static function handleEditComment(int $commentId, array $data = []): void
     {
         unset($data);
-        self::invalidateForComment($commentId, 'comment_edit');
+        $comment = get_comment($commentId);
+        if ($comment instanceof \WP_Comment && self::isApprovedStatus((string) $comment->comment_approved)) {
+            self::invalidateForComment($commentId, $comment, 'comment_edit');
+        }
     }
 
     /**
@@ -71,34 +74,23 @@ final class CommentInvalidationListener
      */
     public static function handleTransitionCommentStatus(string $newStatus, string $oldStatus, \WP_Comment $comment): void
     {
-        if (!self::isApprovedStatus($newStatus) && !self::isApprovedStatus($oldStatus)) {
-            return;
+        if ($newStatus === 'delete') {
+            // Core has deleted the row, reparented replies and updated the comment count.
+            self::invalidateForComment((int) $comment->comment_ID, $comment, 'comment_delete');
+        } elseif (self::isApprovedStatus($newStatus) || self::isApprovedStatus($oldStatus)) {
+            self::invalidateForComment((int) $comment->comment_ID, $comment, 'comment_status_change');
         }
-
-        self::invalidateForComment((int) $comment->comment_ID, 'comment_status_change');
-    }
-
-    /**
-     * Handle comment deletion.
-     *
-     * @param int         $commentId
-     * @param \WP_Comment $comment
-     * @return void
-     */
-    public static function handleDeleteComment(int $commentId, \WP_Comment $comment): void
-    {
-        unset($comment);
-        self::invalidateForComment($commentId, 'comment_delete');
     }
 
     /**
      * Run configured post-type invalidation for one comment event.
      *
      * @param int    $commentId
+     * @param \WP_Comment $comment Comment snapshot, including after permanent deletion.
      * @param string $event
      * @return void
      */
-    private static function invalidateForComment(int $commentId, string $event): void
+    private static function invalidateForComment(int $commentId, \WP_Comment $comment, string $event): void
     {
         if (!InvalidatorRuntime::settingsRepository()->isInvalidationEnabled()) {
             return;
@@ -110,11 +102,6 @@ final class CommentInvalidationListener
         }
 
         if ($commentId <= 0 || isset(self::$processedComments[$commentId])) {
-            return;
-        }
-
-        $comment = get_comment($commentId);
-        if (!$comment instanceof \WP_Comment) {
             return;
         }
 

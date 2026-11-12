@@ -10,6 +10,7 @@ use Ekesto\CacheWarmup\Sitemap;
 use Ekesto\CacheWarmup\Settings\Actions\SitemapRefreshAction;
 use Ekesto\CacheWarmup\Support\Access;
 use Ekesto\CacheWarmup\TuningStats;
+use Ekesto\CacheAutopilot\CachePluginSetup;
 use Ekesto\CacheAutopilot\PluginMetadata;
 use Ekesto\CacheAutopilot\ProEntitlement;
 
@@ -187,6 +188,7 @@ final class AdminPage
 
         $config = [
             'pluginVersion' => PluginMetadata::VERSION,
+            'cachePluginSetupUrl' => class_exists(CachePluginSetup::class) ? CachePluginSetup::getDocumentationUrl() : null,
             'isPremium' => ProEntitlement::canUseProFeatures(),
             'defaults' => Repository::defaults(),
             'runtimeDefaults' => Repository::runtimeDefaults(),
@@ -399,7 +401,8 @@ final class AdminPage
             . esc_html__('Add sitemap URL(s)', 'cache-autopilot')
             . '</a><span><a href="' . esc_url($docsUrl) . '" target="_blank" rel="noopener noreferrer">'
             . esc_html__('What this means', 'cache-autopilot')
-            . '</a> ↗</span></div>';
+            . '<span class="screen-reader-text"> ' . esc_html__('(opens in a new tab)', 'cache-autopilot') . '</span>'
+            . '<small class="wp-exclude-emoji" aria-hidden="true">&#8239;&nbsp;↗</small></a></span></div>';
 
         echo '</div>';
     }
@@ -502,7 +505,8 @@ final class AdminPage
             . esc_html__('Review sitemap settings', 'cache-autopilot')
             . '</a><span><a href="' . esc_url($docsUrl) . '" target="_blank" rel="noopener noreferrer">'
             . esc_html__('What this means', 'cache-autopilot')
-            . '</a> ↗</span></div>';
+            . '<span class="screen-reader-text"> ' . esc_html__('(opens in a new tab)', 'cache-autopilot') . '</span>'
+            . '<small class="wp-exclude-emoji" aria-hidden="true">&#8239;&nbsp;↗</small></a></span></div>';
 
         echo '</div>';
     }

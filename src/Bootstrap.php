@@ -56,6 +56,10 @@ final class Bootstrap
         register_uninstall_hook($pluginFile, [self::class, 'uninstall']);
         add_action('plugins_loaded', [self::class, 'maybeUpgrade'], 1);
 
+        if (is_admin() && class_exists(CachePluginSetup::class)) {
+            CachePluginSetup::registerHooks();
+        }
+
         self::bootEngines($pluginFile);
     }
 
@@ -150,6 +154,7 @@ final class Bootstrap
 
         self::runGuarded([InvalidatorLifecycle::class, 'uninstall'], InvalidatorLifecycle::class, 'Invalidator uninstall');
         self::runGuarded([WarmupLifecycle::class, 'uninstall'], WarmupLifecycle::class, 'Warmup uninstall');
+        self::runGuarded([CachePluginSetup::class, 'deleteSiteOptions'], CachePluginSetup::class, 'Cache plugin setup uninstall');
     }
 
     /**

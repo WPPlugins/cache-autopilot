@@ -97,7 +97,9 @@ final class TargetedBrotliTransport
         $result['ms'] = (int) round((microtime(true) - $started) * 1000);
 
         if (is_wp_error($response)) {
-            $result['error'] = 'wordpress_http_error:' . $response->get_error_message();
+            $result['error'] = self::isUrlRejection($response)
+                ? 'url_rejected'
+                : 'wordpress_http_error:' . $response->get_error_message();
         } elseif (is_array($response)) {
             $code = wp_remote_retrieve_response_code($response);
             $result['code'] = $code;
@@ -133,6 +135,19 @@ final class TargetedBrotliTransport
         ]);
 
         return $result;
+    }
+
+    /**
+     * Recognize the WordPress HTTP API error shared by initial and redirect URL validation.
+     *
+     * @param \WP_Error $error WordPress HTTP failure.
+     * @return bool Whether WordPress rejected the URL.
+     */
+    public static function isUrlRejection(\WP_Error $error): bool
+    {
+        // Core flattens both failures to the same code and translated message.
+        return $error->get_error_code() === 'http_request_failed'
+            && $error->get_error_message() === __('A valid URL was not provided.');
     }
 
     /**

@@ -12,6 +12,7 @@ return array(
     'Ekesto\\CacheAutopilot\\Access\\AccessOverrideProviderRegistry' => $baseDir . '/src/CacheAutopilot/Access/AccessOverrideProviderRegistry.php',
     'Ekesto\\CacheAutopilot\\Access\\NullAccessOverrideProvider' => $baseDir . '/src/CacheAutopilot/Access/NullAccessOverrideProvider.php',
     'Ekesto\\CacheAutopilot\\Bootstrap' => $baseDir . '/src/Bootstrap.php',
+    'Ekesto\\CacheAutopilot\\CachePluginSetup' => $baseDir . '/src/CacheAutopilot/CachePluginSetup.php',
     'Ekesto\\CacheAutopilot\\HttpResponseLifecycle' => $baseDir . '/src/HttpResponseLifecycle.php',
     'Ekesto\\CacheAutopilot\\PluginMetadata' => $baseDir . '/src/PluginMetadata.php',
     'Ekesto\\CacheAutopilot\\ProEntitlement' => $baseDir . '/src/CacheAutopilot/ProEntitlement.php',

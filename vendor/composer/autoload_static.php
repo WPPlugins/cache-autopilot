@@ -38,6 +38,7 @@ class ComposerStaticInit602c25f1180c5a17f63cb8cd6b0ee2bb
         'Ekesto\\CacheAutopilot\\Access\\AccessOverrideProviderRegistry' => __DIR__ . '/../..' . '/src/CacheAutopilot/Access/AccessOverrideProviderRegistry.php',
         'Ekesto\\CacheAutopilot\\Access\\NullAccessOverrideProvider' => __DIR__ . '/../..' . '/src/CacheAutopilot/Access/NullAccessOverrideProvider.php',
         'Ekesto\\CacheAutopilot\\Bootstrap' => __DIR__ . '/../..' . '/src/Bootstrap.php',
+        'Ekesto\\CacheAutopilot\\CachePluginSetup' => __DIR__ . '/../..' . '/src/CacheAutopilot/CachePluginSetup.php',
         'Ekesto\\CacheAutopilot\\HttpResponseLifecycle' => __DIR__ . '/../..' . '/src/HttpResponseLifecycle.php',
         'Ekesto\\CacheAutopilot\\PluginMetadata' => __DIR__ . '/../..' . '/src/PluginMetadata.php',
         'Ekesto\\CacheAutopilot\\ProEntitlement' => __DIR__ . '/../..' . '/src/CacheAutopilot/ProEntitlement.php',

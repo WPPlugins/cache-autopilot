@@ -10,6 +10,7 @@ use Ekesto\CacheInvalidator\Settings;
 use Ekesto\CacheAutopilot\Support\SupportLog;
 use Ekesto\CacheAutopilot\PluginMetadata;
 use Ekesto\CacheAutopilot\AccessControl;
+use Ekesto\CacheAutopilot\CachePluginSetup;
 use Ekesto\CacheAutopilot\ProEntitlement;
 
 /**
@@ -209,6 +210,7 @@ final class SettingsAdminPage
                 'scriptHandle' => Settings::SCRIPT_HANDLE,
                 'styleHandle' => Settings::STYLE_HANDLE,
                 'pluginVersion' => PluginMetadata::VERSION,
+                'cachePluginSetupUrl' => class_exists(CachePluginSetup::class) ? CachePluginSetup::getDocumentationUrl() : null,
                 'isPremium' => ProEntitlement::canUseProFeatures(),
                 'dateArchivesSupported' => trim((string) get_option('permalink_structure', '')) !== '',
                 'permalinksUrl' => esc_url_raw(admin_url('options-permalink.php')),
@@ -369,13 +371,15 @@ final class SettingsAdminPage
 
         printf(
             '<div id="%1$s" class="notice notice-warning %2$s ekesto-cache-autopilot-notice"><p><strong>%3$s</strong> %4$s</p>' .
-            '<div class="ekesto-cache-autopilot-notice__actions"><span><a href="%5$s" target="_blank" rel="noopener noreferrer">%6$s</a></span></div></div>',
+            '<div class="ekesto-cache-autopilot-notice__actions"><span><a href="%5$s" target="_blank" rel="noopener noreferrer">%6$s' .
+            '<span class="screen-reader-text"> %7$s</span><small class="wp-exclude-emoji" aria-hidden="true">&#8239;&nbsp;↗</small></a></span></div></div>',
             esc_attr(self::MISSING_CACHE_ADAPTER_NOTICE_ID),
             esc_attr('ekesto-eci-missing-cache-adapter-notice'),
             esc_html__('Cache Autopilot — Cache Invalidator:', 'cache-autopilot'),
             esc_html__('No supported caching plugin detected. Cache purges will not run until a compatible cache plugin is installed and activated.', 'cache-autopilot'),
             esc_url(self::SUPPORTED_CACHE_ADAPTERS_DOCS_URL),
-            esc_html__('Supported cache plugins', 'cache-autopilot') . ' ↗'
+            esc_html__('Supported cache plugins', 'cache-autopilot'),
+            esc_html__('(opens in a new tab)', 'cache-autopilot')
         );
     }
 

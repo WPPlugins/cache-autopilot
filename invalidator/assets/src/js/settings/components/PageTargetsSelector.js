@@ -262,6 +262,7 @@ export default function PageTargetsSelector({
                     title={__("Select pages", "cache-autopilot")}
                     onRequestClose={closeModal}
                     shouldCloseOnEsc={false}
+                    shouldCloseOnClickOutside={false}
                 >
                     <div
                         ref={modalContentRef}
