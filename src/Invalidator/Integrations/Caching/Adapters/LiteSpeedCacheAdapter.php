@@ -7,6 +7,7 @@ use Ekesto\CacheInvalidator\Core\EmissionHelper;
 use Ekesto\CacheInvalidator\Integrations\Caching\AdapterSignalGuard;
 use Ekesto\CacheInvalidator\Integrations\Caching\CacheAdapterInterface;
 use Ekesto\CacheInvalidator\Integrations\Caching\CacheAdapterUrlNormalizer;
+use Ekesto\CacheInvalidator\Integrations\Caching\LiteSpeedHttpPurgeDelivery;
 use Ekesto\CacheInvalidator\Integrations\Caching\UrlPurgeCapableAdapterInterface;
 use Ekesto\CacheInvalidator\Support\Debug;
 
@@ -501,7 +502,7 @@ final class LiteSpeedCacheAdapter implements CacheAdapterInterface, UrlPurgeCapa
             return;
         }
 
-        EmissionHelper::emit([], [
+        LiteSpeedHttpPurgeDelivery::observeNativeFullPurge([
             'trigger_class' => 'system',
             'trigger_event' => 'cache_plugin_cleared',
             'trigger_post_id' => 0,

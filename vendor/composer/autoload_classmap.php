@@ -84,6 +84,7 @@ return array(
     'Ekesto\\CacheInvalidator\\Integrations\\Caching\\EmitsFullInvalidationFromCacheClear' => $baseDir . '/src/Invalidator/Integrations/Caching/EmitsFullInvalidationFromCacheClear.php',
     'Ekesto\\CacheInvalidator\\Integrations\\Caching\\EmitsSingleTargetCacheAdapterInvalidation' => $baseDir . '/src/Invalidator/Integrations/Caching/EmitsSingleTargetCacheAdapterInvalidation.php',
     'Ekesto\\CacheInvalidator\\Integrations\\Caching\\LiteSpeedHttpPurgeDelivery' => $baseDir . '/src/Invalidator/Integrations/Caching/LiteSpeedHttpPurgeDelivery.php',
+    'Ekesto\\CacheInvalidator\\Integrations\\Caching\\LiteSpeedNativeFullPurge' => $baseDir . '/src/Invalidator/Integrations/Caching/LiteSpeedNativeFullPurge.php',
     'Ekesto\\CacheInvalidator\\Integrations\\Caching\\LiteSpeedPurgeJobStore' => $baseDir . '/src/Invalidator/Integrations/Caching/LiteSpeedPurgeJobStore.php',
     'Ekesto\\CacheInvalidator\\Integrations\\Caching\\LiteSpeedPurgeResponseGuard' => $baseDir . '/src/Invalidator/Integrations/Caching/LiteSpeedPurgeResponseGuard.php',
     'Ekesto\\CacheInvalidator\\Integrations\\Caching\\UrlPurgeCapableAdapterInterface' => $baseDir . '/src/Invalidator/Integrations/Caching/UrlPurgeCapableAdapterInterface.php',

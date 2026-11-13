@@ -110,6 +110,7 @@ class ComposerStaticInit602c25f1180c5a17f63cb8cd6b0ee2bb
         'Ekesto\\CacheInvalidator\\Integrations\\Caching\\EmitsFullInvalidationFromCacheClear' => __DIR__ . '/../..' . '/src/Invalidator/Integrations/Caching/EmitsFullInvalidationFromCacheClear.php',
         'Ekesto\\CacheInvalidator\\Integrations\\Caching\\EmitsSingleTargetCacheAdapterInvalidation' => __DIR__ . '/../..' . '/src/Invalidator/Integrations/Caching/EmitsSingleTargetCacheAdapterInvalidation.php',
         'Ekesto\\CacheInvalidator\\Integrations\\Caching\\LiteSpeedHttpPurgeDelivery' => __DIR__ . '/../..' . '/src/Invalidator/Integrations/Caching/LiteSpeedHttpPurgeDelivery.php',
+        'Ekesto\\CacheInvalidator\\Integrations\\Caching\\LiteSpeedNativeFullPurge' => __DIR__ . '/../..' . '/src/Invalidator/Integrations/Caching/LiteSpeedNativeFullPurge.php',
         'Ekesto\\CacheInvalidator\\Integrations\\Caching\\LiteSpeedPurgeJobStore' => __DIR__ . '/../..' . '/src/Invalidator/Integrations/Caching/LiteSpeedPurgeJobStore.php',
         'Ekesto\\CacheInvalidator\\Integrations\\Caching\\LiteSpeedPurgeResponseGuard' => __DIR__ . '/../..' . '/src/Invalidator/Integrations/Caching/LiteSpeedPurgeResponseGuard.php',
         'Ekesto\\CacheInvalidator\\Integrations\\Caching\\UrlPurgeCapableAdapterInterface' => __DIR__ . '/../..' . '/src/Invalidator/Integrations/Caching/UrlPurgeCapableAdapterInterface.php',

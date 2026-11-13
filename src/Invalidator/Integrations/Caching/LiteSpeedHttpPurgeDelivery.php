@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Ekesto\CacheInvalidator\Integrations\Caching;
 
+use Ekesto\CacheInvalidator\Core\EmissionHelper;
 use Ekesto\CacheInvalidator\Core\PurgeCoordinator;
 use Ekesto\CacheInvalidator\Core\Lifecycle;
 use Ekesto\CacheInvalidator\Integrations\Caching\Adapters\LiteSpeedCacheAdapter;
@@ -49,6 +50,68 @@ final class LiteSpeedHttpPurgeDelivery
         add_action('shutdown', [self::class, 'registerOriginCompletion'], PHP_INT_MAX);
         add_action(LiteSpeedPurgeJobStore::RECOVERY_HOOK, [self::class, 'recover']);
         add_action(LiteSpeedPurgeJobStore::CLAIM_CLEANUP_HOOK, [LiteSpeedPurgeJobStore::class, 'cleanupClaim']);
+    }
+
+    /**
+     * Capture the native operation and defer its warmup intent until delivery.
+     *
+     * @param array<string,mixed> $context Invalidation context.
+     * @return void
+     */
+    public static function observeNativeFullPurge(array $context): void
+    {
+        LiteSpeedNativeFullPurge::capture(EmissionHelper::preparePayload([], $context)['context']);
+    }
+
+    /**
+     * Verify a separate response carrying the original queued instruction.
+     *
+     * @param array<string,string> $fields Expected native fields keyed by option.
+     * @return bool Whether the correlated carrier response completed.
+     */
+    public static function deliverNativeFullQueue(array $fields): bool
+    {
+        try {
+            $result = self::dispatch('native_full_queue', ['fields' => $fields]);
+            return !empty($result['confirmed']) && !empty($result['finalized'])
+                && !LiteSpeedNativeFullPurge::queueHasFullInstruction();
+        } catch (\Throwable $error) {
+            return false;
+        }
+    }
+
+    /**
+     * Release an owned native instruction after the originating request ends.
+     *
+     * @param array<string,mixed> $job Native job.
+     * @param array<string,mixed> $emission Bridge payload, when safe to emit.
+     * @param bool $responseFinished Whether the origin explicitly finished.
+     * @return void
+     */
+    public static function releaseNativeFullJob(array $job, array $emission, bool $responseFinished): void
+    {
+        if (!LiteSpeedPurgeJobStore::readyNativeFull($job, $emission, $responseFinished)) {
+            Debug::error('litespeed_native_full_purge_release_failed', [
+                'job_id' => $job['id'], 'correlation_id' => $job['plan']['native_full_correlation_id'] ?? '',
+            ]);
+            return;
+        }
+        if ($responseFinished && !self::isUnsafeExecutionContext() && self::hasHeadroom(microtime(true))) {
+            self::coordinate($job['id']);
+        } else {
+            self::wake($job['id']);
+        }
+    }
+
+    /**
+     * Dispatch after confirmed queue delivery when the origin cannot finish explicitly.
+     *
+     * @param array<string,mixed> $context Captured bridge context.
+     * @return bool Whether the handoff worker accepted the intent.
+     */
+    public static function dispatchNativeFullEmission(array $context): bool
+    {
+        return !empty(self::dispatch('native_full_emit', ['context' => $context])['confirmed']);
     }
 
     /**
@@ -190,6 +253,52 @@ final class LiteSpeedHttpPurgeDelivery
         try {
             $operation = (string) ($claim['operation'] ?? '');
             $correlationId = (string) ($claim['correlation_id'] ?? '');
+
+            if ($operation === 'native_full_queue') {
+                $receipt = [
+                    'confirmed' => true,
+                    'operation' => $operation,
+                    'correlation_id' => $correlationId,
+                ];
+                if (!LiteSpeedPurgeResponseGuard::armNativeFullQueue($receipt, $claim['fields'] ?? [])) {
+                    return new \WP_Error('eci_litespeed_native_queue_missing', __('The native purge instruction was not staged on this response.', 'cache-autopilot'), ['status' => 409]);
+                }
+                $receipt['confirmed'] = false;
+                return self::successResponse($receipt);
+            }
+
+            if ($operation === 'native_full_owned') {
+                $job = LiteSpeedPurgeJobStore::load((string) ($claim['job_id'] ?? ''));
+                if ($job === null || $job['state'] !== 'delivering' || !$job['origin_ready']
+                    || ($claim['plan_hash'] ?? '') !== $job['plan_hash'] || ($claim['attempt'] ?? '') !== ($job['attempt'] ?? null)
+                    || !isset($job['plan']['native_full_fields'])
+                    || !LiteSpeedPurgeJobStore::owns($job['id'], (string) ($claim['owner'] ?? ''))) {
+                    return self::deniedResponse();
+                }
+                $receipt = ['confirmed' => true, 'operation' => $operation, 'correlation_id' => $correlationId];
+                if (!LiteSpeedPurgeResponseGuard::stageOwnedNativeFull($receipt, $job, (string) $claim['owner'])) {
+                    $receipt['confirmed'] = false;
+                    $receipt['failure_reason'] = 'native_full_carrier_conflict';
+                    $response = self::successResponse($receipt);
+                    $response->set_status(409);
+                    return $response;
+                }
+                $receipt['confirmed'] = false;
+                return self::successResponse($receipt);
+            }
+
+            if ($operation === 'native_full_emit') {
+                $context = $claim['context'] ?? null;
+                if (!is_array($context) || ($context['source'] ?? '') !== 'litespeed'
+                    || ($context['resolution'] ?? '') !== 'GLOBAL_INVALIDATION') {
+                    return self::deniedResponse();
+                }
+                if (LiteSpeedNativeFullPurge::workerCarriesFullPurge() || LiteSpeedNativeFullPurge::queueHasFullInstruction()) {
+                    return new \WP_Error('eci_litespeed_native_emit_is_carrier', __('This response carries another native full purge.', 'cache-autopilot'), ['status' => 409]);
+                }
+                LiteSpeedNativeFullPurge::emit($context);
+                return self::successResponse(['confirmed' => true, 'operation' => $operation, 'correlation_id' => $correlationId]);
+            }
 
             if ($operation === 'continue') {
                 $job = LiteSpeedPurgeJobStore::load((string) ($claim['job_id'] ?? ''));
@@ -407,6 +516,10 @@ final class LiteSpeedHttpPurgeDelivery
             if ($job === null) {
                 return;
             }
+            if (isset($job['plan']['native_full_fields']) && $job['state'] === 'delivering') {
+                self::failJob($job, $token, 'native_full_delivery_uncertain');
+                return;
+            }
             if ($job['state'] === 'emitting' || empty($job['origin_ready']) || (int) $job['recoveries'] >= 2) {
                 self::failJob($job, $token, $job['state'] === 'emitting' ? 'emission_uncertain' : (empty($job['origin_ready']) ? 'origin_completion_unobserved' : 'recovery_exhausted'));
                 return;
@@ -429,7 +542,8 @@ final class LiteSpeedHttpPurgeDelivery
      */
     public static function coordinate(string $id): void
     {
-        if (self::isUpgradeRequest()) {
+        if (self::isUpgradeRequest() && (!\Ekesto\CacheAutopilot\HttpResponseLifecycle::isFinished()
+            || !isset(LiteSpeedPurgeJobStore::load($id)['plan']['native_full_fields']))) {
             return;
         }
         $next = LiteSpeedPurgeJobStore::nextReady();
@@ -462,6 +576,12 @@ final class LiteSpeedHttpPurgeDelivery
             $job['initial_coordinator_pid'] = $job['initial_coordinator_pid'] ?? getmypid();
             $job['initial_delivery_mode'] = $job['initial_delivery_mode'] ?? $job['delivery_mode'];
             self::logJob('slice_started', $job);
+            $nativeFull = isset($job['plan']['native_full_fields']);
+            if ($nativeFull) {
+                if ($job['state'] !== 'pending' || !self::deliverOwnedNativeFull($job, $token)) {
+                    return;
+                }
+            }
             while ($job['cursor'] < $total) {
                 if (microtime(true) - $started >= 10 || !self::hasHeadroom($started)) {
                     $job['continuation_reason'] = microtime(true) - $started >= 10 ? 'slice_budget' : 'execution_headroom';
@@ -537,7 +657,18 @@ final class LiteSpeedHttpPurgeDelivery
                     $context['litespeed_http_delivery_confirmed'] = true;
                     $context['litespeed_delivery_mode'] = $job['delivery_mode'];
                     self::logJob('eci_emission_started', $job);
-                    \Ekesto\CacheInvalidator\Core\EmissionHelper::emitPrepared($job['emission']['urls'], $context, true);
+                    if ($nativeFull) {
+                        if (self::isUnsafeExecutionContext() || LiteSpeedNativeFullPurge::workerCarriesFullPurge()) {
+                            if (!self::dispatchNativeFullEmission($context)) {
+                                self::failJob($job, $token, 'native_full_emission_dispatch_failed');
+                                return;
+                            }
+                        } else {
+                            LiteSpeedNativeFullPurge::emit($context);
+                        }
+                    } else {
+                        EmissionHelper::emitPrepared($job['emission']['urls'], $context, true);
+                    }
                     // Synchronous ECI listeners (including ECW intake) have returned at this point.
                     self::logJob('eci_emitted', $job);
                 }
@@ -564,6 +695,46 @@ final class LiteSpeedHttpPurgeDelivery
                 }
             }
         }
+    }
+
+    /**
+     * Deliver the captured fields once, retrying only a carrier that refused to stage them.
+     *
+     * @param array<string,mixed> $job Current native job.
+     * @param string $token Fenced lease.
+     * @return bool Whether an owned response completed with the captured fields.
+     */
+    private static function deliverOwnedNativeFull(array &$job, string $token): bool
+    {
+        for ($attempt = 0; $attempt < 2; ++$attempt) {
+            $job['state'] = 'delivering';
+            $job['attempt'] = bin2hex(random_bytes(16));
+            if (!LiteSpeedPurgeJobStore::save($job, $token)) {
+                return false;
+            }
+            $receipt = self::dispatch('native_full_owned', [
+                'job_id' => $job['id'], 'plan_hash' => $job['plan_hash'],
+                'owner' => $token, 'attempt' => $job['attempt'],
+            ]);
+            if (!LiteSpeedPurgeJobStore::owns($job['id'], $token)) {
+                return false;
+            }
+            if (($receipt['confirmed'] ?? false) === true && ($receipt['finalized'] ?? false) === true
+                && is_int($receipt['final_bytes'] ?? null) && $receipt['final_bytes'] > 0
+                && $receipt['final_bytes'] <= LiteSpeedPurgeResponseGuard::HARD_BYTES) {
+                return true;
+            }
+            if (($receipt['failure_reason'] ?? '') !== 'native_full_carrier_conflict') {
+                break;
+            }
+        }
+        $reason = ($receipt['failure_reason'] ?? '') === 'native_full_carrier_conflict'
+            ? 'native_full_carrier_conflict' : 'native_full_delivery_unconfirmed';
+        self::failJob($job, $token, $reason);
+        Debug::error('litespeed_native_full_purge_delivery_unconfirmed', [
+            'job_id' => $job['id'], 'correlation_id' => $job['plan']['native_full_correlation_id'] ?? '', 'reason' => $reason,
+        ]);
+        return false;
     }
 
     /**
@@ -732,7 +903,7 @@ final class LiteSpeedHttpPurgeDelivery
     private static function logJob(string $event, array $job, array $extra = []): void
     {
         Debug::log('litespeed_purge_job_' . $event, array_merge([
-            'job_id' => $job['id'], 'correlation_id' => (string) ($job['emission']['context']['correlation_id'] ?? ''),
+            'job_id' => $job['id'], 'correlation_id' => (string) ($job['emission']['context']['correlation_id'] ?? $job['plan']['native_full_correlation_id'] ?? ''),
             'cursor' => $job['cursor'], 'total' => count($job['plan']['operations']),
             'batch' => $job['batch'], 'soft_bytes' => $job['soft_bytes'], 'hard_bytes' => $job['hard_bytes'],
             'pid' => getmypid(), 'delivery_mode' => (string) ($job['delivery_mode'] ?? 'preparing'),
@@ -853,6 +1024,12 @@ final class LiteSpeedHttpPurgeDelivery
             return $decoded;
         }
         if ($status < 200 || $status >= 300) {
+            if ($operation === 'native_full_owned' && $status === 409 && is_array($decoded)
+                && ($decoded['operation'] ?? '') === $operation && ($decoded['confirmed'] ?? null) === false
+                && ($decoded['failure_reason'] ?? '') === 'native_full_carrier_conflict'
+                && hash_equals($correlationId, (string) ($decoded['correlation_id'] ?? ''))) {
+                return ['confirmed' => false, 'failure_reason' => 'native_full_carrier_conflict'];
+            }
             self::logFailure('non_2xx_response', $operation, $correlationId, (string) $status);
             return ['confirmed' => false];
         }

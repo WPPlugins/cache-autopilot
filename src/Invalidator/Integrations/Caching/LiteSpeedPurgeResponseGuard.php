@@ -22,6 +22,9 @@ final class LiteSpeedPurgeResponseGuard
     private static ?array $receipt = null;
     private static int $hardBytes = self::HARD_BYTES;
     private static ?array $ownership = null;
+    /** @var array<string,string> Native queue fields expected on this carrier. */
+    private static array $nativeFullFields = [];
+    private static bool $ownedNativeFull = false;
 
     /**
      * Called at plugins_loaded, before LiteSpeed starts its after_setup_theme buffer.
@@ -82,6 +85,51 @@ final class LiteSpeedPurgeResponseGuard
     }
 
     /**
+     * Guard the receipt for a purge staged by LiteSpeed's queue drain at bootstrap.
+     *
+     * @param array<string,mixed> $receipt Correlated response receipt.
+     * @param mixed $fields Expected native queue fields.
+     * @return bool Whether the carrier can verify the instruction at output.
+     */
+    public static function armNativeFullQueue(array $receipt, $fields): bool
+    {
+        if (!self::$installed || self::$closed || self::$active || headers_sent()
+            || !is_array($fields) || !LiteSpeedNativeFullPurge::matchesFields($fields, headers_list())
+            || LiteSpeedNativeFullPurge::queueHasFullInstruction()) {
+            return false;
+        }
+        self::$receipt = $receipt;
+        self::$nativeFullFields = $fields;
+        return true;
+    }
+
+    /**
+     * Stage exactly the instruction captured from the native queue write.
+     *
+     * @param array<string,mixed> $receipt Correlated HTTP receipt.
+     * @param array<string,mixed> $job Authorized native job.
+     * @param string $owner Current delivery lease.
+     * @return bool Whether the instruction was staged.
+     */
+    public static function stageOwnedNativeFull(array $receipt, array $job, string $owner): bool
+    {
+        $fields = $job['plan']['native_full_fields'];
+        if (!self::$installed || self::$closed || self::$active || self::$nativeFullFields !== []
+            || headers_sent()
+            || self::measure(headers_list())['bytes'] !== 0 || !LiteSpeedNativeFullPurge::validOwnedFields($fields)) {
+            return false;
+        }
+        self::$ownedNativeFull = true;
+        self::$nativeFullFields = $fields;
+        self::$receipt = $receipt + ['cursor' => $job['cursor']];
+        self::setOwnership($job['id'], $owner, $job['attempt']);
+        foreach ($fields as $field) {
+            header($field);
+        }
+        return true;
+    }
+
+    /**
      * Keep native signal suppression enabled through the entire guarded request.
      *
      * @return bool Result.
@@ -133,7 +181,7 @@ final class LiteSpeedPurgeResponseGuard
      */
     public static function markFinalized(string $buffer): string
     {
-        if (self::$active && defined('LITESPEED_DID_send_headers') && LITESPEED_DID_send_headers) {
+        if ((self::$active || self::$nativeFullFields !== []) && defined('LITESPEED_DID_send_headers') && LITESPEED_DID_send_headers) {
             self::$finalized = true;
         }
         return $buffer;
@@ -218,7 +266,8 @@ final class LiteSpeedPurgeResponseGuard
      */
     public static function filterOutput(string $buffer, int $phase): string
     {
-        if (!self::$active) {
+        $nativeFull = self::$nativeFullFields !== [];
+        if (!self::$active && !$nativeFull) {
             if ($phase & PHP_OUTPUT_HANDLER_FINAL) {
                 self::$closed = true;
             }
@@ -228,7 +277,15 @@ final class LiteSpeedPurgeResponseGuard
         if (self::$bodyWritten) {
             return '';
         }
-        $receipt = self::finalizeReceipt(self::$receipt, headers_list(), self::$finalized, self::$hardBytes);
+        $headers = headers_list();
+        $receipt = self::finalizeReceipt(self::$receipt, $headers, self::$finalized, self::$hardBytes);
+        if ($nativeFull && !LiteSpeedNativeFullPurge::matchesFields(self::$nativeFullFields, $headers)) {
+            $receipt['confirmed'] = false;
+            $receipt['failure_reason'] = 'native_full_header_changed';
+        } elseif ($nativeFull && !self::$ownedNativeFull && LiteSpeedNativeFullPurge::queueHasFullInstruction()) {
+            $receipt['confirmed'] = false;
+            $receipt['failure_reason'] = 'native_full_queue_still_pending';
+        }
         if (self::$ownership !== null) {
             [$id, $owner, $attempt] = self::$ownership;
             try {
@@ -256,9 +313,11 @@ final class LiteSpeedPurgeResponseGuard
             return (string) wp_json_encode($receipt);
         }
         if (empty($receipt['confirmed'])) {
-            // No accepted prefix: reject all purge fields in this response.
-            header_remove('X-LiteSpeed-Purge');
-            header_remove('X-LiteSpeed-Purge2');
+            if (!$nativeFull || self::$ownedNativeFull) {
+                // Only discard fields produced by our guarded batch.
+                header_remove('X-LiteSpeed-Purge');
+                header_remove('X-LiteSpeed-Purge2');
+            }
             status_header(422);
         }
         header_remove('Content-Length');

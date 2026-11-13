@@ -29,7 +29,7 @@ final class LiteSpeedPurgeJobStore
         }
         $budgets = LiteSpeedPurgeResponseGuard::budgets();
         $job = [
-            'schema' => 1,
+            'schema' => isset($plan['native_full_fields']) ? 2 : 1,
             'id' => bin2hex(random_bytes(16)),
             'preparation_token' => bin2hex(random_bytes(16)),
             'plan_hash' => hash('sha256', serialize($plan)),
@@ -103,6 +103,67 @@ final class LiteSpeedPurgeJobStore
             add_option(self::READY_PREFIX . $id, $id, '', false);
         }
         return $saved;
+    }
+
+    /**
+     * Replace an owned native plan while its origin is still building the purge.
+     *
+     * @param array<string,mixed> $job Job held by the origin.
+     * @param array<string,mixed> $plan Final native fields.
+     * @return array<string,mixed>|null Updated job.
+     */
+    public static function replaceNativeFullPlan(array $job, array $plan): ?array
+    {
+        $stored = self::load($job['id']);
+        if ($stored === null || $stored['plan_hash'] !== $job['plan_hash']) {
+            return null;
+        }
+        $updated = $stored;
+        $updated['plan'] = $plan;
+        $updated['plan_hash'] = hash('sha256', serialize($plan));
+        return self::updatePreparingNativeFull($stored, $updated, $job['preparation_token']) ? $updated : null;
+    }
+
+    /**
+     * Attach the native notification and make the captured fields deliverable.
+     *
+     * @param array<string,mixed> $job Job held by the origin.
+     * @param array<string,mixed> $emission Captured bridge payload.
+     * @param bool $responseFinished Whether the origin finished its response explicitly.
+     * @return bool Whether the job became ready.
+     */
+    public static function readyNativeFull(array $job, array $emission, bool $responseFinished): bool
+    {
+        $stored = self::load($job['id']);
+        if ($stored === null || $stored['plan_hash'] !== $job['plan_hash']) {
+            return false;
+        }
+        $updated = $stored;
+        $updated['emission'] = $emission;
+        $updated['origin_ready'] = true;
+        $updated['origin_response_finished'] = $responseFinished;
+        $updated['origin_shutdown_completed_at'] = microtime(true);
+        if (!self::updatePreparingNativeFull($stored, $updated, $job['preparation_token'])) {
+            return false;
+        }
+        add_option(self::READY_PREFIX . $job['id'], $job['id'], '', false);
+        return true;
+    }
+
+    /**
+     * Allow mutation only while the preparation token owns an unready native job.
+     *
+     * @param array<string,mixed> $stored Authoritative snapshot.
+     * @param array<string,mixed> $updated Proposed job.
+     * @param string $token Origin preparation token.
+     * @return bool Whether the snapshot was replaced.
+     */
+    private static function updatePreparingNativeFull(array $stored, array $updated, string $token): bool
+    {
+        return isset($stored['plan']['native_full_fields'], $updated['plan']['native_full_fields'])
+            && $stored['state'] === 'pending' && !$stored['origin_ready']
+            && hash_equals($stored['preparation_token'], $token) && self::validJob($updated, $stored['id'])
+            && self::compareAndSwap(self::PREFIX . $stored['id'], serialize($stored), serialize($updated));
     }
 
     /**
@@ -352,7 +413,7 @@ final class LiteSpeedPurgeJobStore
         $names = $wpdb->get_col($wpdb->prepare("SELECT option_name FROM `{$wpdb->options}` WHERE option_name LIKE %s ORDER BY option_id ASC LIMIT 50", $wpdb->esc_like(self::READY_PREFIX) . '%'));
         foreach ($names as $name) {
             $job = self::load(substr($name, strlen(self::READY_PREFIX)));
-            if (is_array($job) && ($job['schema'] ?? null) === 1 && !empty($job['origin_ready']) && in_array($job['state'] ?? '', ['pending', 'delivering'], true)) {
+            if ($job !== null && $job['origin_ready'] && in_array($job['state'], ['pending', 'delivering'], true)) {
                 return (string) $job['id'];
             }
             delete_option($name);
@@ -420,7 +481,7 @@ final class LiteSpeedPurgeJobStore
      */
     private static function validJob($job, string $id): bool
     {
-        if (!is_array($job) || ($job['schema'] ?? null) !== 1 || ($job['id'] ?? '') !== $id
+        if (!is_array($job) || ($job['schema'] ?? null) !== (isset($job['plan']['native_full_fields']) ? 2 : 1) || ($job['id'] ?? '') !== $id
             || !is_string($job['preparation_token'] ?? null) || !preg_match('/^[a-f0-9]{32}$/', $job['preparation_token'])
             || !is_array($job['plan'] ?? null) || !is_array($job['plan']['operations'] ?? null)
             || array_values($job['plan']['operations']) !== $job['plan']['operations']
@@ -439,6 +500,11 @@ final class LiteSpeedPurgeJobStore
             return false;
         }
         if ($job['emission'] !== [] && (!is_array($job['emission']['urls'] ?? null) || !is_array($job['emission']['context'] ?? null))) {
+            return false;
+        }
+        if (array_key_exists('native_full_fields', $job['plan'])
+            && ($job['plan']['operations'] !== [] || !is_array($job['plan']['native_full_fields'])
+                || !LiteSpeedNativeFullPurge::validOwnedFields($job['plan']['native_full_fields']))) {
             return false;
         }
         foreach ($job['plan']['operations'] as $operation) {

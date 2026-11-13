@@ -8,6 +8,7 @@ use Ekesto\CacheWarmup\ImmediateKick;
 use Ekesto\CacheWarmup\Integrations\InvalidatorAdapterGate;
 use Ekesto\CacheWarmup\Integrations\InvalidatorArchivePaginationBridge;
 use Ekesto\CacheWarmup\Integrations\InvalidatorDateArchiveBridge;
+use Ekesto\CacheInvalidator\Integrations\Caching\LiteSpeedNativeFullPurge;
 use Ekesto\CacheWarmup\Settings\Repository;
 use Ekesto\CacheWarmup\Settings\SitemapSnapshotService;
 use Ekesto\CacheWarmup\Warmup\TargetedBrotliTransport;
@@ -85,6 +86,13 @@ final class Runner
             ? Queue::getAuthoritativeState()
             : Queue::get();
         $hasActiveQueue = Queue::hasActiveRun($stateBeforeGate);
+        if ($hasActiveQueue && defined('LSCWP_V')
+            && class_exists(LiteSpeedNativeFullPurge::class)
+            && LiteSpeedNativeFullPurge::workerCarriesFullPurge()) {
+            Debug::warn('Warmup deferred: this response carries a LiteSpeed full purge');
+            self::scheduleNextRun();
+            return;
+        }
 
         if ($expectedRunId !== '' && (string) ($stateBeforeGate['run_id'] ?? '') !== $expectedRunId) {
             Debug::log('Runner skipped superseded immediate kick', [

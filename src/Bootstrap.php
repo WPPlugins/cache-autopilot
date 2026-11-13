@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Ekesto\CacheAutopilot;
 
 use Ekesto\CacheInvalidator\Core\Lifecycle as InvalidatorLifecycle;
+use Ekesto\CacheInvalidator\Integrations\Caching\LiteSpeedNativeFullPurge;
 use Ekesto\CacheInvalidator\InvalidatorRuntime;
 use Ekesto\CacheWarmup\Lifecycle as WarmupLifecycle;
 use Ekesto\CacheWarmup\WarmupRuntime;
@@ -51,6 +52,9 @@ final class Bootstrap
      */
     public static function init(string $pluginFile): void
     {
+        if (class_exists(LiteSpeedNativeFullPurge::class)) {
+            LiteSpeedNativeFullPurge::registerHooks();
+        }
         register_activation_hook($pluginFile, [self::class, 'activate']);
         register_deactivation_hook($pluginFile, [self::class, 'deactivate']);
         register_uninstall_hook($pluginFile, [self::class, 'uninstall']);
