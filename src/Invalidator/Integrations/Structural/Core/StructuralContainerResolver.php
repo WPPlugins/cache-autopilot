@@ -4,6 +4,9 @@ declare(strict_types=1);
 namespace Ekesto\CacheInvalidator\Integrations\Structural\Core;
 
 use Ekesto\CacheInvalidator\ContentVisibility;
+use Ekesto\CacheInvalidator\Integrations\Multilingual\LanguageResolverFactory;
+use Ekesto\CacheInvalidator\Integrations\Multilingual\PatternRenderLanguageResolverInterface;
+use Ekesto\CacheInvalidator\Integrations\Structural\Providers\WordPress\SyncedPatternProvider;
 use Ekesto\CacheInvalidator\Integrations\Structural\Providers\Contracts\StructuralContainerProviderInterface;
 use Ekesto\CacheInvalidator\Support\Debug;
 use Ekesto\CacheInvalidator\UsageResolutionResult;
@@ -31,7 +34,7 @@ final class StructuralContainerResolver
      * Resolve precise front-end post IDs affected by a structural entity change.
      *
      * @param \WP_Post $post Changed structural entity.
-     * @return array{post_ids:int[],target_urls:string[],has_references:bool,uncertain:bool,uncertain_due_to_context:bool,uncertain_due_to_scan_gap:bool,direct_matches_count:int,direct_url_matches_count:int,structural_matches_count:int,fallback_reason_hint:string}
+     * @return array{post_ids:int[],target_urls:string[],has_references:bool,uncertain:bool,uncertain_due_to_context:bool,uncertain_due_to_scan_gap:bool,direct_matches_count:int,direct_url_matches_count:int,structural_matches_count:int,fallback_reason_hint:string,exact_post_targets?:array<int,array{post_id:int,language:string,url:string}>}
      */
     public function resolveReferencedPostIds(\WP_Post $post): array
     {
@@ -40,6 +43,9 @@ final class StructuralContainerResolver
             return $this->buildResult([], [], [], false, false, false, '');
         }
 
+        $languageResolver = $provider instanceof SyncedPatternProvider ? LanguageResolverFactory::create() : null;
+        $patternResolver = $languageResolver instanceof PatternRenderLanguageResolverInterface ? $languageResolver : null;
+        $exactPostTargets = [];
         $directTargetIds = [];
         $directTargetUrls = [];
         $structuralReferences = [];
@@ -70,11 +76,18 @@ final class StructuralContainerResolver
             $processedCount++;
             if ($processedCount > $traversalCap) {
                 $uncertainDueToContext = true;
+                if ($patternResolver !== null) {
+                    $fallbackReasonHint = $fallbackReasonHint ?: 'structural_traversal_cap';
+                }
                 break;
             }
 
             $current = get_post($reference->postId());
             if (!$current instanceof \WP_Post) {
+                if ($patternResolver !== null) {
+                    $uncertainDueToScanGap = true;
+                    $fallbackReasonHint = $fallbackReasonHint ?: 'pattern_container_disappeared';
+                }
                 continue;
             }
 
@@ -84,7 +97,12 @@ final class StructuralContainerResolver
                 continue;
             }
 
-            $resolution = $currentProvider->resolveUsage((int) $current->ID);
+            $resolution = $currentProvider instanceof SyncedPatternProvider && $patternResolver !== null
+                ? $currentProvider->resolveUsage((int) $current->ID, $patternResolver, $reference->renderLanguage())
+                : $currentProvider->resolveUsage((int) $current->ID);
+            foreach ($resolution->exactPostTargets() as $target) {
+                $exactPostTargets[$target['post_id'] . ':' . $target['language']] = $target;
+            }
             $hasReferences = $hasReferences || $resolution->hasReferences();
             $uncertainDueToContext = $uncertainDueToContext || $resolution->uncertainDueToContext();
             $uncertainDueToScanGap = $uncertainDueToScanGap || $resolution->uncertainDueToScanGap();
@@ -110,6 +128,9 @@ final class StructuralContainerResolver
 
                 if ($processedCount + count($pending) >= $traversalCap) {
                     $uncertainDueToContext = true;
+                    if ($patternResolver !== null) {
+                        $fallbackReasonHint = $fallbackReasonHint ?: 'structural_traversal_cap';
+                    }
                     continue;
                 }
 
@@ -133,15 +154,21 @@ final class StructuralContainerResolver
             $uncertainDueToScanGap ? 'yes' : 'no'
         ));
 
-        return $this->buildResult(
+        $result = $this->buildResult(
             $directTargetIds,
             $directTargetUrls,
             array_values($structuralReferences),
             $hasReferences,
             $uncertainDueToContext,
             $uncertainDueToScanGap,
-            $fallbackReasonHint
+            $fallbackReasonHint,
+            $patternResolver !== null
         );
+        if ($patternResolver !== null) {
+            $result['exact_post_targets'] = array_values($exactPostTargets);
+        }
+
+        return $result;
     }
 
     /**
@@ -169,6 +196,7 @@ final class StructuralContainerResolver
      * @param bool                           $uncertainDueToContext Context uncertainty.
      * @param bool                           $uncertainDueToScanGap Scan-gap uncertainty.
      * @param string                         $fallbackReasonHint Diagnostic fallback reason hint.
+     * @param bool $verifiedTraversal An unused, fully traversed pattern chain is a known empty result.
      * @return array{post_ids:int[],target_urls:string[],has_references:bool,uncertain:bool,uncertain_due_to_context:bool,uncertain_due_to_scan_gap:bool,direct_matches_count:int,direct_url_matches_count:int,structural_matches_count:int,fallback_reason_hint:string}
      */
     private function buildResult(
@@ -178,7 +206,8 @@ final class StructuralContainerResolver
         bool $hasReferences,
         bool $uncertainDueToContext,
         bool $uncertainDueToScanGap,
-        string $fallbackReasonHint
+        string $fallbackReasonHint,
+        bool $verifiedTraversal = false
     ): array {
         $directTargetIds = ContentVisibility::normalizePostIds($directTargetIds);
         $directTargetUrls = ContentVisibility::normalizeUrls($directTargetUrls);
@@ -190,7 +219,7 @@ final class StructuralContainerResolver
             }
         }
 
-        if (empty($directTargetIds) && empty($directTargetUrls) && $structuralCount > 0) {
+        if (!$verifiedTraversal && empty($directTargetIds) && empty($directTargetUrls) && $structuralCount > 0) {
             $uncertainDueToContext = true;
         }
 

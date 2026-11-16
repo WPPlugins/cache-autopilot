@@ -1,11 +1,11 @@
 @use "variables" as *;
 
-.ekesto-custom-label {
+.ekesto-custom-label,
+.ekesto-settings-panel h3 {
     font-size: $font-size-x-small;
     color: $gray-800;
     font-weight: $font-weight-bold;
     text-transform: uppercase;
-    // margin-bottom: $spacing-xs;
 }
 
 .ekesto-settings-time-control {

@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Ekesto\CacheWarmup\Settings;
 
+use Ekesto\CacheAutopilot\PluginMetadata;
+use Ekesto\CacheAutopilot\Support\ExportFilename;
 use Ekesto\CacheWarmup\Core\TriggerReasonResolver;
 use Ekesto\CacheWarmup\Logger;
 use Ekesto\CacheWarmup\Multilingual\AdapterFactory;
@@ -62,6 +64,12 @@ final class RestController
         register_rest_route(Settings::REST_NAMESPACE, '/settings', [
             'methods' => 'GET',
             'callback' => [self::class, 'restGetSettings'],
+            'permission_callback' => static fn(): bool => Access::userCanManage(),
+        ]);
+
+        register_rest_route(Settings::REST_NAMESPACE, '/settings/export', [
+            'methods' => 'GET',
+            'callback' => [self::class, 'restGetSupportSnapshot'],
             'permission_callback' => static fn(): bool => Access::userCanManage(),
         ]);
 
@@ -167,6 +175,22 @@ final class RestController
         $settings = Repository::all();
         $response = new \WP_REST_Response([Settings::OPTION => $settings], 200);
         return self::applyRestNoCache($response);
+    }
+
+    /**
+     * Return the saved Warmup settings for support.
+     *
+     * @return \WP_REST_Response Private settings snapshot.
+     */
+    public static function restGetSupportSnapshot(): \WP_REST_Response
+    {
+        return self::applyRestNoCache(new \WP_REST_Response([
+            'format_version' => 1,
+            'engine' => 'cache-warmup',
+            'plugin_version' => PluginMetadata::VERSION,
+            'download_filename' => ExportFilename::build('cache-warmup-settings', 'json'),
+            'settings' => Repository::getSupportSnapshot(),
+        ]));
     }
 
     /**

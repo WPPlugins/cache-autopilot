@@ -1,7 +1,7 @@
-import { useState, useCallback } from "@wordpress/element";
+import { useCallback, useEffect, useRef, useState } from "@wordpress/element";
 import { Button, Icon, Notice, ToggleControl } from "@wordpress/components";
 import { __ } from "@wordpress/i18n";
-import { seen, trash, update } from "@wordpress/icons";
+import { seen, trash } from "@wordpress/icons";
 import apiFetch from "@wordpress/api-fetch";
 
 import {
@@ -9,8 +9,19 @@ import {
     REST_ROOT,
     SETTINGS_BOOT,
 } from "../config";
+import SupportExportRows from "./SupportExportRows";
+import saveBlob from "../utils/save-blob";
 
 const ROUTE_BASE = `/${REST_NAMESPACE}/support-debug`;
+const STATUS_INTERVAL_MS = 3000;
+const MAX_RETRY_INTERVAL_MS = 30000;
+
+const normalizeStatus = (status) => ({
+    enabled: status?.enabled === true,
+    hasLog: status?.has_log === true,
+    sizeLabel: typeof status?.file_size_human === "string" ? status.file_size_human : "",
+    filename: typeof status?.filename === "string" ? status.filename : "",
+});
 
 /**
  * Self-contained support debug panel.
@@ -19,47 +30,140 @@ const ROUTE_BASE = `/${REST_NAMESPACE}/support-debug`;
  * in the main settings save/reset/isDirty lifecycle.
  */
 export default function SupportDebugPanel() {
-    const initial = SETTINGS_BOOT.supportDebug || {};
-
-    const [enabled, setEnabled] = useState(initial.enabled || false);
-    const [hasLog, setHasLog] = useState(initial.has_log || false);
-    const [fileSize, setFileSize] = useState(initial.file_size || 0);
-    const [fileSizeHuman, setFileSizeHuman] = useState(
-        initial.file_size_human || "",
+    return (
+        <div className='ekesto-support-debug'>
+            <SupportDebugLog />
+            <SupportExportRows />
+        </div>
     );
-    const [filename, setFilename] = useState(initial.filename || "");
-    const [isBusy, setIsBusy] = useState(false);
-    const [error, setError] = useState("");
+}
 
-    const syncStatus = useCallback((status) => {
-        setEnabled(status.enabled || false);
-        setHasLog(status.has_log || false);
-        setFileSize(status.file_size || 0);
-        setFileSizeHuman(status.file_size_human || "");
-        setFilename(status.filename || "");
+function SupportDebugLog() {
+    const [status, setStatus] = useState(() => normalizeStatus(SETTINGS_BOOT.supportDebug));
+    const [statusReady, setStatusReady] = useState(false);
+    const [statusStale, setStatusStale] = useState(false);
+    const [isBusy, setIsBusy] = useState(false);
+    const [isMutating, setIsMutating] = useState(false);
+    const [error, setError] = useState("");
+    const stopPolling = useRef(null);
+    const { enabled, hasLog, sizeLabel, filename } = status;
+
+    const syncStatus = useCallback((response) => {
+        if (typeof response?.enabled !== "boolean" || typeof response?.has_log !== "boolean") {
+            throw new Error(__("Unable to read the support log status.", "cache-autopilot"));
+        }
+        const next = normalizeStatus(response);
+        setStatus((current) => (
+            current.enabled === next.enabled
+            && current.hasLog === next.hasLog
+            && current.sizeLabel === next.sizeLabel
+            && current.filename === next.filename
+                ? current
+                : next
+        ));
+        setStatusReady(true);
+        setStatusStale(false);
     }, []);
 
-    const handleToggle = useCallback(
-        async (next) => {
+    useEffect(() => {
+        if (isMutating) {
+            return undefined;
+        }
+
+        let timer;
+        let request;
+        let failures = 0;
+        const stop = () => {
+            window.clearTimeout(timer);
+            request?.abort();
+            request = null;
+        };
+        const refresh = async () => {
+            if (document.visibilityState !== "visible") {
+                return;
+            }
+            const controller = new AbortController();
+            request = controller;
+            let delay = STATUS_INTERVAL_MS;
+            try {
+                const response = await apiFetch({
+                    path: ROUTE_BASE,
+                    signal: controller.signal,
+                });
+                if (!controller.signal.aborted) {
+                    syncStatus(response);
+                    failures = 0;
+                }
+            } catch (err) {
+                if (controller.signal.aborted) {
+                    return;
+                }
+                failures++;
+                const code = err?.data?.status;
+                if (code === 401 || code === 403) {
+                    setStatusReady(false);
+                    setStatusStale(true);
+                    delay = 0;
+                } else if (failures >= 2) {
+                    setStatusStale(true);
+                    delay = Math.min(STATUS_INTERVAL_MS * 2 ** (failures - 1), MAX_RETRY_INTERVAL_MS);
+                }
+            } finally {
+                if (request === controller) {
+                    request = null;
+                    if (delay > 0 && document.visibilityState === "visible") {
+                        timer = window.setTimeout(refresh, delay);
+                    }
+                }
+            }
+        };
+        const syncVisibility = () => {
+            stop();
+            if (document.visibilityState === "visible") {
+                failures = 0;
+                refresh();
+            }
+        };
+
+        stopPolling.current = stop;
+        document.addEventListener("visibilitychange", syncVisibility);
+        syncVisibility();
+        return () => {
+            stop();
+            stopPolling.current = null;
+            document.removeEventListener("visibilitychange", syncVisibility);
+        };
+    }, [isMutating, syncStatus]);
+
+    const mutateStatus = useCallback(
+        async (request, fallbackError) => {
+            // Cancel the active read before the mutation, even before React runs effect cleanup.
+            stopPolling.current?.();
+            setIsMutating(true);
             setIsBusy(true);
             setError("");
             try {
-                const status = await apiFetch({
-                    path: ROUTE_BASE,
-                    method: "POST",
-                    data: { enabled: next },
-                });
-                syncStatus(status);
+                syncStatus(await apiFetch(request));
             } catch (err) {
-                setError(
-                    err.message || __("Failed to toggle support debug.", "cache-autopilot"),
-                );
+                setError(err.message || fallbackError);
             } finally {
+                setIsMutating(false);
                 setIsBusy(false);
             }
         },
         [syncStatus],
     );
+
+    const handleToggle = (next) => mutateStatus({
+        path: ROUTE_BASE,
+        method: "POST",
+        data: { enabled: next },
+    }, __("Failed to toggle support debug.", "cache-autopilot"));
+
+    const handleDelete = () => mutateStatus({
+        path: `${ROUTE_BASE}/log`,
+        method: "DELETE",
+    }, __("Failed to delete log file.", "cache-autopilot"));
 
     const handleDownload = useCallback(async () => {
         setIsBusy(true);
@@ -69,16 +173,7 @@ export default function SupportDebugPanel() {
                 path: `${ROUTE_BASE}/download`,
                 parse: false,
             });
-            const blob = await response.blob();
-            const downloadName = filename || "cache-autopilot-support.txt";
-            const url = URL.createObjectURL(blob);
-            const anchor = document.createElement("a");
-            anchor.href = url;
-            anchor.download = downloadName;
-            document.body.appendChild(anchor);
-            anchor.click();
-            document.body.removeChild(anchor);
-            URL.revokeObjectURL(url);
+            saveBlob(await response.blob(), filename || "cache-autopilot-support.txt");
         } catch (err) {
             setError(
                 err.message || __("Failed to download log file.", "cache-autopilot"),
@@ -87,24 +182,6 @@ export default function SupportDebugPanel() {
             setIsBusy(false);
         }
     }, [filename]);
-
-    const handleDelete = useCallback(async () => {
-        setIsBusy(true);
-        setError("");
-        try {
-            const status = await apiFetch({
-                path: `${ROUTE_BASE}/log`,
-                method: "DELETE",
-            });
-            syncStatus(status);
-        } catch (err) {
-            setError(
-                err.message || __("Failed to delete log file.", "cache-autopilot"),
-            );
-        } finally {
-            setIsBusy(false);
-        }
-    }, [syncStatus]);
 
     const handleView = useCallback(async () => {
         setIsBusy(true);
@@ -142,10 +219,7 @@ export default function SupportDebugPanel() {
             const restRoot = REST_ROOT || `${window.location.origin}/wp-json/`;
             const viewUrl = `${restRoot.replace(/\/+$/, "")}${ROUTE_BASE}/view?token=${encodeURIComponent(token)}&t=${Date.now()}`;
             newTab.location.href = viewUrl;
-        } catch (err) {
-            // Keep a console breadcrumb for support triage.
-            // eslint-disable-next-line no-console
-            console.error("[SupportDebug] View failed", err);
+        } catch {
             // Graceful fallback in the already opened tab.
             if (newTab && newTab.document && newTab.document.body) {
                 newTab.document.body.innerText = "Failed to load debug log.";
@@ -161,25 +235,10 @@ export default function SupportDebugPanel() {
         }
     }, []);
 
-    const handleCheckStatus = useCallback(async () => {
-        setIsBusy(true);
-        setError("");
-        try {
-            const status = await apiFetch({ path: ROUTE_BASE });
-            syncStatus(status);
-        } catch (err) {
-            setError(
-                err.message || __("Failed to refresh status.", "cache-autopilot"),
-            );
-        } finally {
-            setIsBusy(false);
-        }
-    }, [syncStatus]);
-
-    const sizeLabel = hasLog && fileSizeHuman ? fileSizeHuman : "0 KB";
+    const canUseLog = statusReady && hasLog && !isBusy;
 
     return (
-        <div className='ekesto-support-debug'>
+        <div className='ekesto-support-debug__row'>
             <ToggleControl
                 __nextHasNoMarginBottom
                 label={__("Support debug mode", "cache-autopilot")}
@@ -189,7 +248,7 @@ export default function SupportDebugPanel() {
                 )}
                 checked={enabled}
                 onChange={handleToggle}
-                disabled={isBusy}
+                disabled={isBusy || !statusReady}
             />
 
             <div className='ekesto-support-debug__log-container'>
@@ -203,7 +262,19 @@ export default function SupportDebugPanel() {
                     </Notice>
                 )}
 
-                {!enabled && (
+                {statusStale && (
+                    <p className='ekesto-support-debug__status' role='status'>
+                        {__("Could not check the current log status.", "cache-autopilot")}
+                    </p>
+                )}
+
+                {!statusReady && !statusStale && (
+                    <p className='ekesto-support-debug__status'>
+                        {__("Checking log status…", "cache-autopilot")}
+                    </p>
+                )}
+
+                {statusReady && !enabled && (
                     <p className='ekesto-support-debug__status'>
                         {__(
                             "Enable support debug mode to start collecting diagnostic logs.",
@@ -212,31 +283,23 @@ export default function SupportDebugPanel() {
                     </p>
                 )}
 
-                {enabled && (
+                {statusReady && enabled && (
                     <div className='ekesto-support-debug__actions'>
                         <Button
                             variant='secondary'
                             onClick={handleDownload}
-                            disabled={isBusy || !hasLog}
+                            disabled={!canUseLog}
                             size='compact'
                         >
                             {__("Download Log", "cache-autopilot")}
                         </Button>
                         <span className='ekesto-support-debug__size'>
-                            {sizeLabel}
+                            {hasLog ? sizeLabel : __("Waiting for the first log entry.", "cache-autopilot")}
                         </span>
                         <Button
                             variant='tertiary'
-                            onClick={handleCheckStatus}
-                            disabled={isBusy}
-                            size='compact'
-                            icon={<Icon icon={update} />}
-                            label={__("Refresh", "cache-autopilot")}
-                        />
-                        <Button
-                            variant='tertiary'
                             onClick={handleView}
-                            disabled={isBusy || !hasLog}
+                            disabled={!canUseLog}
                             size='compact'
                             icon={<Icon icon={seen} />}
                             label={__("View log", "cache-autopilot")}
@@ -245,7 +308,7 @@ export default function SupportDebugPanel() {
                             variant='tertiary'
                             isDestructive
                             onClick={handleDelete}
-                            disabled={isBusy || !hasLog}
+                            disabled={!canUseLog}
                             size='compact'
                             icon={<Icon icon={trash} />}
                             label={__("Delete log", "cache-autopilot")}

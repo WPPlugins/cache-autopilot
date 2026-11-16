@@ -12,6 +12,8 @@ use Ekesto\CacheAutopilot\PluginMetadata;
 use Ekesto\CacheAutopilot\AccessControl;
 use Ekesto\CacheAutopilot\CachePluginSetup;
 use Ekesto\CacheAutopilot\ProEntitlement;
+use Ekesto\CacheWarmup\Settings as WarmupSettings;
+use Ekesto\CacheWarmup\Settings\Actions\LogExportAction;
 
 /**
  * Admin page registration, rendering, and asset bootstrapping.
@@ -217,6 +219,17 @@ final class SettingsAdminPage
             ],
             'initial' => $this->payloadBuilder->buildSettingsPayload(),
             'supportDebug' => SupportLog::getStatusForUi(),
+            'supportExports' => [
+                'invalidatorSettingsPath' => '/' . Settings::REST_NAMESPACE . Settings::REST_SETTINGS_ROUTE . '/export',
+                'warmupSettingsPath' => class_exists(WarmupSettings::class)
+                    ? '/' . WarmupSettings::REST_NAMESPACE . '/settings/export'
+                    : '',
+                'warmupLog' => class_exists(LogExportAction::class) ? [
+                    'url' => esc_url_raw(admin_url('admin-post.php')),
+                    'action' => LogExportAction::ACTION,
+                    'nonce' => wp_create_nonce(LogExportAction::ACTION),
+                ] : null,
+            ],
         ];
         wp_add_inline_script(
             Settings::SCRIPT_HANDLE,
@@ -371,8 +384,8 @@ final class SettingsAdminPage
 
         printf(
             '<div id="%1$s" class="notice notice-warning %2$s ekesto-cache-autopilot-notice"><p><strong>%3$s</strong> %4$s</p>' .
-            '<div class="ekesto-cache-autopilot-notice__actions"><span><a href="%5$s" target="_blank" rel="noopener noreferrer">%6$s' .
-            '<span class="screen-reader-text"> %7$s</span><small class="wp-exclude-emoji" aria-hidden="true">&#8239;&nbsp;↗</small></a></span></div></div>',
+            '<div class="ekesto-cache-autopilot-notice__actions"><span><a class="ekesto-cache-autopilot-notice__external-link" href="%5$s" target="_blank" rel="noopener noreferrer">%6$s' .
+            '<span class="screen-reader-text"> %7$s</span><small class="wp-exclude-emoji" aria-hidden="true">↗</small></a></span></div></div>',
             esc_attr(self::MISSING_CACHE_ADAPTER_NOTICE_ID),
             esc_attr('ekesto-eci-missing-cache-adapter-notice'),
             esc_html__('Cache Autopilot — Cache Invalidator:', 'cache-autopilot'),

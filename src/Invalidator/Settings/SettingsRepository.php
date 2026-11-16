@@ -113,6 +113,30 @@ final class SettingsRepository
     }
 
     /**
+     * Return the saved configuration with defaults for support, without screen data.
+     *
+     * @return array<string,mixed> Normalized Invalidator settings.
+     */
+    public function getSupportSnapshot(): array
+    {
+        $postTypes = [];
+        foreach ($this->getConfiguredPostTypes() as $postType) {
+            $config = $this->getPostTypeConfig($postType);
+            if ($config !== null) {
+                $postTypes[$postType] = $config;
+            }
+        }
+
+        return [
+            'post_types' => (object) $postTypes,
+            'global_invalidation' => $this->getGlobalInvalidation(),
+            'timed_invalidation' => $this->getTimedInvalidation(),
+            'invalidation_behavior' => $this->getInvalidationBehavior(),
+            'include_non_public_post_types' => $this->getIncludeNonPublicPostTypes(),
+        ];
+    }
+
+    /**
      * Returns normalized config for a post type.
      *
      * @param string $postType Post type slug.
@@ -402,13 +426,14 @@ final class SettingsRepository
 
     /**
      * Whether async scheduling is available at runtime.
-     * Returns false when DISABLE_WP_CRON is true, regardless of saved setting.
+     * Disabling traffic-triggered WP-Cron spawning does not prevent scheduling;
+     * the site administrator is responsible for running WordPress cron externally.
      *
      * @return bool
      */
     public function isAsyncAvailable(): bool
     {
-        return !(defined('DISABLE_WP_CRON') && DISABLE_WP_CRON);
+        return true;
     }
 
     /**

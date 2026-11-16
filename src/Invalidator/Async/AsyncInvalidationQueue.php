@@ -18,6 +18,8 @@ final class AsyncInvalidationQueue
     private const OPTION_KEY = 'ekesto_eci_async_queue';
     public const CRON_HOOK = 'ekesto_eci_process_queue';
     private const OVERFLOW_DEDUPE_KEY = 'queue_overflow:global';
+    private const CLAIMED_KEY_PREFIX = 'claimed:';
+    private const MUTATION_ATTEMPTS = 8;
 
     /** Maximum queue size before escalating to deterministic global fallback. */
     private const MAX_QUEUE_SIZE = 200;
@@ -33,6 +35,7 @@ final class AsyncInvalidationQueue
      * - taxonomy (string), term_id (int), object_id (int) — for taxonomy triggers
      * - reason (string): invalidation reason
      * - immediate_target_page_ids (int[]): immediate configured target page IDs
+     * - exact_post_targets (array, optional): verified synced-pattern post IDs, languages and URLs
      * - immediate_target_urls (string[]): immediate URL targets (e.g. archives)
      * - immediate_trusted_urls (string[]): trusted immediate URL targets
      * - immediate_pagination_urls (string[]): generated archive pagination targets
@@ -63,79 +66,96 @@ final class AsyncInvalidationQueue
             return;
         }
 
-        $dedupeKey = self::buildDedupeKey($job);
-        $queue = self::getQueue();
+        $key = self::buildDedupeKey($job);
+        self::mutateQueue(static function (array $queue) use ($key, $job): array {
+            $existing = $queue['items'][$key] ?? null;
+            $generation = max(time(), $queue['version'] + 1, (int) ($existing['created_at'] ?? 0) + 1);
+            $queue['version'] = $generation;
+            $queue['items'][$key] = $existing === null ? $job : self::mergeJobs($existing, $job);
+            $queue['items'][$key]['created_at'] = $generation;
 
-        // Deduplicate: if key exists, merge immediate targets.
-        if (isset($queue['items'][$dedupeKey])) {
-            $existing = $queue['items'][$dedupeKey];
-            $mergedIds = array_values(array_unique(array_merge(
-                is_array($existing['immediate_target_page_ids'] ?? null) ? $existing['immediate_target_page_ids'] : [],
-                is_array($job['immediate_target_page_ids'] ?? null) ? $job['immediate_target_page_ids'] : []
-            )));
-            $queue['items'][$dedupeKey]['immediate_target_page_ids'] = $mergedIds;
-
-            $mergedUrls = array_values(array_unique(array_merge(
-                is_array($existing['immediate_target_urls'] ?? null) ? $existing['immediate_target_urls'] : [],
-                is_array($job['immediate_target_urls'] ?? null) ? $job['immediate_target_urls'] : []
-            )));
-            $queue['items'][$dedupeKey]['immediate_target_urls'] = $mergedUrls;
-
-            $mergedTrustedUrls = array_values(array_unique(array_merge(
-                is_array($existing['immediate_trusted_urls'] ?? null) ? $existing['immediate_trusted_urls'] : [],
-                is_array($job['immediate_trusted_urls'] ?? null) ? $job['immediate_trusted_urls'] : []
-            )));
-            $queue['items'][$dedupeKey]['immediate_trusted_urls'] = $mergedTrustedUrls;
-
-            $mergedPaginationUrls = array_values(array_unique(array_merge(
-                is_array($existing['immediate_pagination_urls'] ?? null) ? $existing['immediate_pagination_urls'] : [],
-                is_array($job['immediate_pagination_urls'] ?? null) ? $job['immediate_pagination_urls'] : []
-            )));
-            $normalUrls = array_merge(
-                array_diff(
-                    is_array($existing['immediate_target_urls'] ?? null) ? $existing['immediate_target_urls'] : [],
-                    is_array($existing['immediate_pagination_urls'] ?? null) ? $existing['immediate_pagination_urls'] : []
-                ),
-                array_diff(
-                    is_array($job['immediate_target_urls'] ?? null) ? $job['immediate_target_urls'] : [],
-                    is_array($job['immediate_pagination_urls'] ?? null) ? $job['immediate_pagination_urls'] : []
-                )
-            );
-            $queue['items'][$dedupeKey]['immediate_pagination_urls'] = array_values(array_diff($mergedPaginationUrls, $normalUrls));
-            $paginationLookup = array_fill_keys($queue['items'][$dedupeKey]['immediate_pagination_urls'], true);
-            $existingPaginationContext = is_array($existing['immediate_pagination_context'] ?? null)
-                ? $existing['immediate_pagination_context']
-                : [];
-            $queue['items'][$dedupeKey]['immediate_pagination_context'] = array_intersect_key(
-                $existingPaginationContext + $job['immediate_pagination_context'],
-                $paginationLookup
-            );
-            $queue['items'][$dedupeKey]['archive_pagination_targets'] = array_values(array_unique(array_merge(
-                is_array($existing['archive_pagination_targets'] ?? null) ? $existing['archive_pagination_targets'] : [],
-                is_array($job['archive_pagination_targets'] ?? null) ? $job['archive_pagination_targets'] : []
-            ), SORT_REGULAR));
-        } else {
-            $job['created_at'] = time();
-            $queue['items'][$dedupeKey] = $job;
-        }
-
-        if (count($queue['items']) > self::MAX_QUEUE_SIZE) {
-            // Deterministic fallback: never silently drop invalidations.
-            $queue = self::escalateOverflowToGlobalFallback($queue);
-        }
-
-        self::saveQueue($queue);
+            return count($queue['items']) > self::MAX_QUEUE_SIZE
+                ? self::escalateOverflowToGlobalFallback($queue)
+                : $queue;
+        });
     }
 
     /**
-     * Drain items from the queue for processing.
+     * Coalesce jobs that are still waiting to be claimed by a worker.
      *
+     * @param array<string,mixed> $existing Waiting job.
+     * @param array<string,mixed> $job New work to merge.
+     * @return array<string,mixed>
+     */
+    private static function mergeJobs(array $existing, array $job): array
+    {
+        $merged = $existing;
+        $mergedIds = array_values(array_unique(array_merge(
+            is_array($existing['immediate_target_page_ids'] ?? null) ? $existing['immediate_target_page_ids'] : [],
+            is_array($job['immediate_target_page_ids'] ?? null) ? $job['immediate_target_page_ids'] : []
+        )));
+        $merged['immediate_target_page_ids'] = $mergedIds;
+
+        if (isset($job['exact_post_targets']) && is_array($job['exact_post_targets'])) {
+            $existingTargets = $existing['exact_post_targets'] ?? [];
+            $merged['exact_post_targets'] = array_values(array_unique(
+                array_merge(is_array($existingTargets) ? $existingTargets : [], $job['exact_post_targets']),
+                SORT_REGULAR
+            ));
+        }
+
+        $mergedUrls = array_values(array_unique(array_merge(
+            is_array($existing['immediate_target_urls'] ?? null) ? $existing['immediate_target_urls'] : [],
+            is_array($job['immediate_target_urls'] ?? null) ? $job['immediate_target_urls'] : []
+        )));
+        $merged['immediate_target_urls'] = $mergedUrls;
+
+        $mergedTrustedUrls = array_values(array_unique(array_merge(
+            is_array($existing['immediate_trusted_urls'] ?? null) ? $existing['immediate_trusted_urls'] : [],
+            is_array($job['immediate_trusted_urls'] ?? null) ? $job['immediate_trusted_urls'] : []
+        )));
+        $merged['immediate_trusted_urls'] = $mergedTrustedUrls;
+
+        $mergedPaginationUrls = array_values(array_unique(array_merge(
+            is_array($existing['immediate_pagination_urls'] ?? null) ? $existing['immediate_pagination_urls'] : [],
+            is_array($job['immediate_pagination_urls'] ?? null) ? $job['immediate_pagination_urls'] : []
+        )));
+        $normalUrls = array_merge(
+            array_diff(
+                is_array($existing['immediate_target_urls'] ?? null) ? $existing['immediate_target_urls'] : [],
+                is_array($existing['immediate_pagination_urls'] ?? null) ? $existing['immediate_pagination_urls'] : []
+            ),
+            array_diff(
+                is_array($job['immediate_target_urls'] ?? null) ? $job['immediate_target_urls'] : [],
+                is_array($job['immediate_pagination_urls'] ?? null) ? $job['immediate_pagination_urls'] : []
+            )
+        );
+        $merged['immediate_pagination_urls'] = array_values(array_diff($mergedPaginationUrls, $normalUrls));
+        $paginationLookup = array_fill_keys($merged['immediate_pagination_urls'], true);
+        $existingPaginationContext = is_array($existing['immediate_pagination_context'] ?? null)
+            ? $existing['immediate_pagination_context']
+            : [];
+        $merged['immediate_pagination_context'] = array_intersect_key(
+            $existingPaginationContext + $job['immediate_pagination_context'],
+            $paginationLookup
+        );
+        $merged['archive_pagination_targets'] = array_values(array_unique(array_merge(
+            is_array($existing['archive_pagination_targets'] ?? null) ? $existing['archive_pagination_targets'] : [],
+            is_array($job['archive_pagination_targets'] ?? null) ? $job['archive_pagination_targets'] : []
+        ), SORT_REGULAR));
+        return $merged;
+    }
+
+    /**
+     * Snapshot the queue, optionally sealing the worker's entries against later merges.
+     *
+     * @param bool $claim Whether a worker is about to process this snapshot.
      * @return array{items:array<int,array<string,mixed>>,keys:string[],created_map:array<string,int>}
      */
-    public static function drain(): array
+    public static function drain(bool $claim = false): array
     {
-        $queue = self::getQueue();
-        $items = $queue['items'];
+        $queue = $claim ? self::mutateQueue([self::class, 'claimItems']) : self::getQueue();
+        $items = $queue['items'] ?? [];
         $keys = array_keys($items);
         $createdMap = [];
 
@@ -151,102 +171,116 @@ final class AsyncInvalidationQueue
     }
 
     /**
-     * Remove processed keys from the queue after processing.
+     * Give the snapshot stable keys while leaving its jobs durable for retries.
      *
-     * @param string[]               $processedKeys
-     * @param array<string,int>      $createdMap
+     * @param array<string,mixed> $queue Current queue.
+     * @return array<string,mixed>
+     */
+    private static function claimItems(array $queue): array
+    {
+        $items = [];
+        $generation = $queue['version'] + 1;
+        foreach ($queue['items'] as $key => $item) {
+            if (!str_starts_with((string) $key, self::CLAIMED_KEY_PREFIX)) {
+                $key = self::CLAIMED_KEY_PREFIX . $generation . ':' . $key;
+                $queue['version'] = $generation;
+            }
+            $items[$key] = $item;
+        }
+        $queue['items'] = $items;
+        return $queue;
+    }
+
+    /**
+     * Acknowledge only the exact keys and generations in the completed snapshot.
+     *
+     * @param string[]          $processedKeys Keys completed by the worker.
+     * @param array<string,int> $createdMap Versions read by the worker.
      * @return void
      */
     public static function removeProcessed(array $processedKeys, array $createdMap = []): void
     {
-        $queue = self::getQueue();
+        $queue = self::mutateQueue(static function (array $queue) use ($processedKeys, $createdMap): array {
+            foreach ($processedKeys as $key) {
+                if (!isset($queue['items'][$key])) {
+                    continue;
+                }
 
-        foreach ($processedKeys as $key) {
-            if (!isset($queue['items'][$key])) {
-                continue;
+                $currentCreated = (int) ($queue['items'][$key]['created_at'] ?? 0);
+                if ($currentCreated === (int) ($createdMap[$key] ?? 0)) {
+                    unset($queue['items'][$key]);
+                    $queue['version'] = max($queue['version'], $currentCreated);
+                }
             }
 
-            $currentCreated = (int) ($queue['items'][$key]['created_at'] ?? 0);
-            $processedCreated = (int) ($createdMap[$key] ?? 0);
+            $queue['scheduled'] = false;
+            $queue['scheduled_at'] = null;
+            ++$queue['version'];
+            return $queue;
+        });
 
-            if ($currentCreated <= $processedCreated) {
-                unset($queue['items'][$key]);
-            }
+        if (!empty($queue['items']) && array_filter(
+            $processedKeys,
+            static fn(string $key): bool => str_starts_with($key, self::CLAIMED_KEY_PREFIX)
+        )) {
+            self::schedulePendingWork();
         }
-
-        $queue['scheduled'] = false;
-        $queue['scheduled_at'] = null;
-        $queue['version'] = (int) ($queue['version'] ?? 0) + 1;
-
-        self::saveQueue($queue);
     }
 
     /**
-     * Schedule the queue processor if not already scheduled.
+     * Schedule newly queued work when async scheduling is available.
      *
      * @param int $delay Delay in seconds.
      * @return void
      */
     public static function schedule(int $delay): void
     {
-        /**
-         * Async OFF prevents scheduling, not execution of already scheduled work.
-         * The processor continues draining existing queue items.
-         */
-        $schedulingDecision = self::getSchedulingDecision();
-        if (empty($schedulingDecision['should_schedule'])) {
+        if (!empty(self::getSchedulingDecision()['should_schedule'])) {
+            self::schedulePendingWork($delay);
+        }
+    }
+
+    /**
+     * Arrange another drain for durable work, including after async admission is turned off.
+     *
+     * @param int|null $delay Delay in seconds, or null to read the configured delay.
+     * @return void
+     */
+    public static function schedulePendingWork(?int $delay = null): void
+    {
+        if (!self::hasPendingItems()) {
             return;
         }
+        $delay ??= (int) self::getSchedulingDecision()['delay_seconds'];
 
-        $queue = self::getQueue();
-
-        // If WP already has a scheduled event, sync internal state and exit.
-        $next = wp_next_scheduled(self::CRON_HOOK);
-        if ($next !== false) {
-            $queue['scheduled'] = true;
-            $queue['scheduled_at'] = (int) $next;
-            self::saveQueue($queue);
-            return;
-        }
-
-        $timestamp = time() + max(1, $delay);
-
-        // Attempt scheduling with error reporting enabled.
-        $result = wp_schedule_single_event($timestamp, self::CRON_HOOK, [], true);
-
-        if (is_wp_error($result)) {
-            Debug::log('async_schedule_failed', [
-                'hook' => self::CRON_HOOK,
-                'timestamp' => $timestamp,
-                'error_code' => $result->get_error_code(),
-                'error_message' => $result->get_error_message(),
-            ]);
-
-            // Do NOT mark as scheduled → allow retry on next request.
-            return;
-        }
-
-        // Verify that the event actually exists after scheduling.
+        // A producer or a cron runner may have changed the schedule in another request.
+        wp_cache_delete('cron', 'options');
+        wp_cache_delete('alloptions', 'options');
+        wp_cache_delete('notoptions', 'options');
         $next = wp_next_scheduled(self::CRON_HOOK);
         if ($next === false) {
-            Debug::log('async_schedule_missing_after_insert', [
-                'hook' => self::CRON_HOOK,
-                'timestamp' => $timestamp,
-            ]);
+            $result = wp_schedule_single_event(time() + max(1, $delay), self::CRON_HOOK, [], true);
+            if (is_wp_error($result)) {
+                Debug::log('async_schedule_failed', [
+                    'hook' => self::CRON_HOOK,
+                    'error_code' => $result->get_error_code(),
+                    'error_message' => $result->get_error_message(),
+                ]);
+                return;
+            }
 
-            // Do NOT mark as scheduled → allow retry.
-            return;
+            $next = wp_next_scheduled(self::CRON_HOOK);
+            if ($next === false) {
+                Debug::log('async_schedule_missing_after_insert', ['hook' => self::CRON_HOOK]);
+                return;
+            }
         }
 
-        // Success: persist authoritative scheduled state.
-        $queue['scheduled'] = true;
-        $queue['scheduled_at'] = (int) $next;
-        self::saveQueue($queue);
-
-        Debug::log('async_schedule_success', [
-            'hook' => self::CRON_HOOK,
-            'scheduled_at' => (int) $next,
-        ]);
+        self::mutateQueue(static function (array $queue) use ($next): array {
+            $queue['scheduled'] = true;
+            $queue['scheduled_at'] = (int) $next;
+            return $queue;
+        });
     }
 
     /**
@@ -302,23 +336,37 @@ final class AsyncInvalidationQueue
 
         $triggerPostId = (int) ($job['trigger_post_id'] ?? 0);
         $triggerPostType = sanitize_key((string) ($job['trigger_post_type'] ?? ''));
-        return sprintf('post:%s:%d|%s', $triggerPostType, $triggerPostId, $reason);
+        $key = sprintf('post:%s:%d|%s', $triggerPostType, $triggerPostId, $reason);
+        // A legacy job can contain dependencies that were never verified. Let it drain separately.
+        return array_key_exists('exact_post_targets', $job) ? $key . '|exact' : $key;
     }
 
     /**
-     * Get the current queue from the option.
+     * Read the current queue and capture the exact row for a conditional write.
      *
+     * @param string|null $raw Serialized value, null when absent.
      * @return array{items:array<string,array<string,mixed>>,scheduled:bool,scheduled_at:int|null,version:int}
      */
-    private static function getQueue(): array
+    private static function getQueue(?string &$raw = null): array
     {
-        $queue = get_option(self::OPTION_KEY, []);
+        global $wpdb;
+        if ($wpdb instanceof \wpdb) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Queue mutations require the authoritative value from the database.
+            $value = $wpdb->get_var($wpdb->prepare(
+                "SELECT option_value FROM `{$wpdb->options}` WHERE option_name = %s",
+                self::OPTION_KEY
+            ));
+            $raw = is_string($value) ? $value : null;
+            $queue = $raw === null ? [] : @unserialize($raw, ['allowed_classes' => false]);
+        } else {
+            $queue = get_option(self::OPTION_KEY, []);
+        }
         if (!is_array($queue)) {
             $queue = [];
         }
 
         return [
-            'items' => is_array($queue['items'] ?? null) ? $queue['items'] : [],
+            'items' => is_array($queue['items'] ?? null) ? array_filter($queue['items'], 'is_array') : [],
             'scheduled' => (bool) ($queue['scheduled'] ?? false),
             'scheduled_at' => isset($queue['scheduled_at']) ? (int) $queue['scheduled_at'] : null,
             'version' => (int) ($queue['version'] ?? 0),
@@ -326,14 +374,55 @@ final class AsyncInvalidationQueue
     }
 
     /**
-     * Save the queue to the option.
+     * Apply a queue mutation only if the row still matches the value we read.
      *
-     * @param array<string,mixed> $queue
-     * @return void
+     * @param callable(array<string,mixed>):array<string,mixed> $mutate Replayable mutation.
+     * @return array<string,mixed>|null Saved queue, or null if persistence failed.
      */
-    private static function saveQueue(array $queue): void
+    private static function mutateQueue(callable $mutate): ?array
     {
-        update_option(self::OPTION_KEY, $queue, false);
+        global $wpdb;
+        if (!$wpdb instanceof \wpdb) {
+            // Standalone fixtures provide the Options API in memory.
+            $queue = $mutate(self::getQueue());
+            update_option(self::OPTION_KEY, $queue, false);
+            return $queue;
+        }
+
+        for ($attempt = 0; $attempt < self::MUTATION_ATTEMPTS; ++$attempt) {
+            $queue = $mutate(self::getQueue($raw));
+            $replacement = serialize($queue);
+            if ($raw === $replacement) {
+                return $queue;
+            }
+
+            $sql = $raw === null
+                ? $wpdb->prepare(
+                    "INSERT IGNORE INTO `{$wpdb->options}` (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
+                    self::OPTION_KEY,
+                    $replacement
+                )
+                : $wpdb->prepare(
+                    "UPDATE `{$wpdb->options}` SET option_value = %s, autoload = 'no' WHERE option_name = %s AND BINARY option_value = %s",
+                    $replacement,
+                    self::OPTION_KEY,
+                    $raw
+                );
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Conditional writes cannot replace a concurrent producer's or worker's update.
+            $changed = $wpdb->query($sql);
+            if ($changed === 1) {
+                wp_cache_delete(self::OPTION_KEY, 'options');
+                wp_cache_delete('alloptions', 'options');
+                wp_cache_delete('notoptions', 'options');
+                return $queue;
+            }
+            if ($changed === false) {
+                break;
+            }
+        }
+
+        Debug::error('Async invalidation queue mutation could not be saved');
+        return null;
     }
 
     /**
@@ -364,14 +453,11 @@ final class AsyncInvalidationQueue
     private static function escalateOverflowToGlobalFallback(array $queue): array
     {
         $pendingItems = count((array) ($queue['items'] ?? []));
-        $existingOverflowJob = $queue['items'][self::OVERFLOW_DEDUPE_KEY] ?? [];
-        $createdAt = (int) ($existingOverflowJob['created_at'] ?? time());
-
         $queue['items'] = [
             self::OVERFLOW_DEDUPE_KEY => [
                 'trigger_kind' => 'queue_overflow',
                 'reason' => 'queue_overflow',
-                'created_at' => $createdAt,
+                'created_at' => $queue['version'],
                 'pending_items' => $pendingItems,
             ],
         ];

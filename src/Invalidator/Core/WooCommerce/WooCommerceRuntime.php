@@ -21,6 +21,17 @@ final class WooCommerceRuntime
     }
 
     /**
+     * Resolve the current assignment for a WooCommerce page role.
+     *
+     * @param string $role WooCommerce page role.
+     * @return int|null Positive page ID, zero if unassigned, or null without WooCommerce.
+     */
+    public static function getPageId(string $role): ?int
+    {
+        return function_exists('wc_get_page_id') ? max(0, (int) wc_get_page_id($role)) : null;
+    }
+
+    /**
      * Resolve the canonical permalink for the WooCommerce Shop page.
      *
      * @return string Absolute URL, or empty string when unavailable.

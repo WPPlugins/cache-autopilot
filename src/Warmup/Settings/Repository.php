@@ -410,6 +410,42 @@ final class Repository
     }
 
     /**
+     * Return the saved Warmup configuration for support with sensitive URL parts removed.
+     *
+     * @return array<string,mixed> Normalized configuration without runtime diagnostic data.
+     */
+    public static function getSupportSnapshot(): array
+    {
+        $groups = array_fill_keys(['general', 'advanced', 'logging', 'priorities'], true);
+        $settings = array_intersect_key(self::sanitizeOption(array_intersect_key(self::all(), $groups)), $groups);
+
+        foreach (['sitemaps', 'manual_urls'] as $field) {
+            $urls = preg_split('/\R/', $settings['general'][$field]) ?: [];
+            $redacted = [];
+            foreach ($urls as $url) {
+                $url = trim($url);
+                $parts = wp_parse_url($url);
+                if (!is_array($parts)) {
+                    continue;
+                }
+                if (str_starts_with($url, '/') && !str_starts_with($url, '//') && isset($parts['path'])) {
+                    $redacted[] = $parts['path'];
+                    continue;
+                }
+                if (empty($parts['host']) || !in_array(strtolower($parts['scheme'] ?? ''), ['http', 'https'], true)) {
+                    continue;
+                }
+
+                $port = isset($parts['port']) ? ':' . $parts['port'] : '';
+                $redacted[] = $parts['scheme'] . '://' . $parts['host'] . $port . ($parts['path'] ?? '');
+            }
+            $settings['general'][$field] = implode("\n", $redacted);
+        }
+
+        return $settings;
+    }
+
+    /**
      * Read a single setting by `group.field` path.
      *
      * @param string $path Dot-path key.

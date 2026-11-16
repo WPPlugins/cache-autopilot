@@ -1,21 +1,37 @@
 @use "variables" as *;
 
 .ekesto-support-debug {
-    display: flex;
-    flex-direction: column;
-    gap: $spacing-lg;
-    @media screen and (min-width: $breakpoint-mobile) {
-        flex-direction: row;
-        align-items: flex-start;
-    }
-    > * {
+    &__row {
+        display: grid;
+        gap: $spacing-sm;
+
         @media screen and (min-width: $breakpoint-mobile) {
-            flex: 0 0 calc((100% - #{$spacing-lg}) / 2);
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            align-items: start;
+            gap: $spacing-lg;
+        }
+
+        & + & {
+            border-top: 1px solid $color-border;
+            margin-top: $spacing-lg;
+            padding-top: $spacing-lg;
+        }
+
+        h3 {
+            margin: 0;
         }
     }
-    &__log-container {
 
+    &__description {
+        margin: $spacing-xs 0 0;
+        color: $color-text-secondary;
+        font-size: $font-size-small;
     }
+
+    &__limit {
+        max-width: 12rem;
+    }
+
     &__status {
         margin: $spacing-xs 0 0;
         color: $color-text-secondary;
@@ -35,5 +51,12 @@
         font-size: $font-size-small;
         margin-left: $spacing-md;
         margin-right: $spacing-sm;
+    }
+
+    &__log-export-form {
+        display: flex;
+        flex-direction: column;
+        gap: $spacing-md;
+        align-items: flex-start;
     }
 }

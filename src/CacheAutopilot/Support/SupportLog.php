@@ -177,8 +177,11 @@ final class SupportLog
         $enabled = !empty($opt['enabled']);
         $filename = $opt['log_file'] ?? '';
         $filePath = self::resolveLogPath($filename);
-        $hasLog = $filePath !== null && is_file($filePath);
-        $fileSize = $hasLog ? (int) filesize($filePath) : 0;
+        // The file can disappear during rotation or deletion. Read its type and size together.
+        // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A missing log file is normal.
+        $stat = $filePath === null ? false : @stat($filePath);
+        $hasLog = $stat !== false && ($stat['mode'] & 0170000) === 0100000;
+        $fileSize = $hasLog ? (int) $stat['size'] : 0;
 
         return [
             'enabled' => $enabled,

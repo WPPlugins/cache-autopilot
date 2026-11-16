@@ -36,6 +36,10 @@ module.exports = {
         ...defaultConfig.resolve,
         alias: {
             ...(defaultConfig.resolve?.alias || {}),
+            "@cache-autopilot/server-cron-notice": path.resolve(
+                __dirname,
+                "../invalidator/assets/src/js/settings/components/ServerCronNotice.js",
+            ),
             "@cache-autopilot/warmup-branding": brandingPath,
         },
     },

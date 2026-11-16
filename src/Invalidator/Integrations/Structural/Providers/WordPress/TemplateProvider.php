@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Ekesto\CacheInvalidator\Integrations\Structural\Providers\WordPress;
 
 use Ekesto\CacheInvalidator\ContentVisibility;
+use Ekesto\CacheInvalidator\Core\WooCommerce\WooCommerceRuntime;
 use Ekesto\CacheInvalidator\Support\Debug;
 use Ekesto\CacheInvalidator\Integrations\Structural\Providers\Contracts\StructuralContainerProviderInterface;
 use Ekesto\CacheInvalidator\Integrations\Structural\Core\StructuralContainerResolution;
@@ -16,6 +17,11 @@ use Ekesto\CacheInvalidator\Integrations\Structural\Core\StructuralContainerReso
  */
 final class TemplateProvider implements StructuralContainerProviderInterface
 {
+    private const WOOCOMMERCE_TEMPLATE_ROLES = [
+        'page-cart' => 'cart',
+        'page-checkout' => 'checkout',
+    ];
+
     /**
      * Return the provider key.
      *
@@ -201,6 +207,14 @@ final class TemplateProvider implements StructuralContainerProviderInterface
             return new StructuralContainerResolution($targetIds, [], true, false, false);
         }
 
+        $wooCommerceRole = self::WOOCOMMERCE_TEMPLATE_ROLES[$templateSlug] ?? null;
+        if ($wooCommerceRole !== null) {
+            $wooCommerceUsage = $this->resolveWooCommercePageUsage($postId, $templateSlug, $wooCommerceRole);
+            if ($wooCommerceUsage !== null) {
+                return $wooCommerceUsage;
+            }
+        }
+
         if ($this->isResolvedHierarchyTemplate($post)) {
             $fallbackReason = 'unsupported_template_hierarchy';
             Debug::log('wp_template hierarchy fallback', [
@@ -212,9 +226,144 @@ final class TemplateProvider implements StructuralContainerProviderInterface
             return new StructuralContainerResolution([], [], true, true, false, [], $fallbackReason);
         }
 
+        $directTargetIds = $this->resolveAssignedTargetIds($templateSlug);
+        if ($directTargetIds === null) {
+            return new StructuralContainerResolution([], [], true, true, true);
+        }
+
+        Debug::verbose(sprintf(
+            'wp_template provider: post_id=%d template_slug=%s direct=%d',
+            $postId,
+            sanitize_key($templateSlug),
+            count($directTargetIds)
+        ));
+
+        return new StructuralContainerResolution($directTargetIds, [], !empty($directTargetIds), false, false);
+    }
+
+    /**
+     * Resolve the active WooCommerce Cart or Checkout template and its page consumers.
+     *
+     * @param int $templateId Saved template ID.
+     * @param string $templateSlug Saved template slug.
+     * @param string $role WooCommerce page role and legacy template alias.
+     * @return StructuralContainerResolution|null Null when the WooCommerce block hierarchy does not apply.
+     */
+    private function resolveWooCommercePageUsage(int $templateId, string $templateSlug, string $role): ?StructuralContainerResolution
+    {
+        if (!function_exists('wp_is_block_theme') || !wp_is_block_theme() || !function_exists('get_block_templates')) {
+            return null;
+        }
+
+        $assignedPageId = WooCommerceRuntime::getPageId($role);
+        if ($assignedPageId === null) {
+            return null;
+        }
+
+        // Use the same template list that the front-end hierarchy sees, including WooCommerce overrides.
+        try {
+            $templates = get_block_templates(['slug__in' => [$role, $templateSlug]], 'wp_template');
+        } catch (\Throwable $throwable) {
+            Debug::warn('WooCommerce page template lookup failed', [
+                'post_id' => $templateId,
+                'template_slug' => $templateSlug,
+                'exception' => $throwable->getMessage(),
+            ]);
+
+            return new StructuralContainerResolution([], [], true, true, false, [], 'woocommerce_page_template_lookup_failed');
+        }
+
+        $activeTemplateIds = [];
+        $hasLegacyTemplate = false;
+        foreach (is_array($templates) ? $templates : [] as $template) {
+            if (!$template instanceof \WP_Block_Template) {
+                continue;
+            }
+
+            if ($template->slug === $role) {
+                $hasLegacyTemplate = true;
+            } elseif ($template->slug === $templateSlug) {
+                $activeTemplateIds[] = (int) ($template->wp_id ?? 0);
+            }
+        }
+
+        if ($activeTemplateIds === []) {
+            return new StructuralContainerResolution([], [], true, true, false, [], 'woocommerce_page_template_lookup_failed');
+        }
+
+        if (!in_array($templateId, $activeTemplateIds, true)) {
+            // A different template owns this slug in the current theme. Slug-only assignments do not apply to this post.
+            return new StructuralContainerResolution([], [], true, false, false);
+        }
+
+        if (count($activeTemplateIds) !== 1 || $hasLegacyTemplate) {
+            return new StructuralContainerResolution([], [], true, true, false, [], 'woocommerce_page_template_conflict');
+        }
+
+        $assignedPage = $assignedPageId > 0 ? get_post($assignedPageId) : null;
+        if (!$assignedPage instanceof \WP_Post || $assignedPage->post_type !== 'page' || $assignedPage->post_status !== 'publish') {
+            return new StructuralContainerResolution([], [], true, true, false, [], 'woocommerce_page_unavailable');
+        }
+
+        $explicitTargetIds = $this->resolveAssignedTargetIds($templateSlug);
+        // Core matches page-{slug}. WooCommerce also matches pages by the configured page's slug.
+        $hierarchySlugs = array_values(array_unique([$role, (string) $assignedPage->post_name]));
+        $hierarchyIds = get_posts([
+            'post_type' => 'page',
+            'post_status' => 'publish',
+            'post_name__in' => $hierarchySlugs,
+            'posts_per_page' => -1,
+            'fields' => 'ids',
+            'no_found_rows' => true,
+            'update_post_meta_cache' => false,
+            'update_post_term_cache' => false,
+        ]);
+
+        if ($explicitTargetIds === null || !is_array($hierarchyIds)) {
+            return new StructuralContainerResolution([], [], true, false, true, [], 'woocommerce_page_template_scan_failed');
+        }
+
+        $frontPageId = get_option('show_on_front') === 'page' ? (int) get_option('page_on_front') : 0;
+        $privacyPageId = (int) get_option('wp_page_for_privacy_policy');
+        $targetIds = $explicitTargetIds;
+        foreach (ContentVisibility::normalizePostIds(array_merge([$assignedPageId], $hierarchyIds)) as $pageId) {
+            $page = $pageId === $assignedPageId ? $assignedPage : get_post($pageId);
+            if (!$page instanceof \WP_Post
+                || $page->post_type !== 'page'
+                || !in_array($page->post_name, $hierarchySlugs, true)
+            ) {
+                return new StructuralContainerResolution([], [], true, false, true, [], 'woocommerce_page_template_scan_failed');
+            }
+
+            if (!ContentVisibility::canEmitPreciseTarget($page)) {
+                continue;
+            }
+
+            $explicitTemplate = get_page_template_slug($page);
+            if ($pageId === $frontPageId
+                || $pageId === $privacyPageId
+                || ($explicitTemplate && $explicitTemplate !== $templateSlug)
+            ) {
+                return new StructuralContainerResolution([], [], true, true, false, [], 'woocommerce_page_template_conflict');
+            }
+
+            $targetIds[] = $pageId;
+        }
+
+        return new StructuralContainerResolution($targetIds, [], true, false, false);
+    }
+
+    /**
+     * Find publicly viewable posts with an explicit template assignment.
+     *
+     * @param string $templateSlug Saved template slug.
+     * @return int[]|null Target IDs, or null if the lookup failed.
+     */
+    private function resolveAssignedTargetIds(string $templateSlug): ?array
+    {
         $viewablePostTypes = $this->resolveViewablePostTypes();
-        if (empty($viewablePostTypes)) {
-            return new StructuralContainerResolution([], [], false, false, false);
+        if ($viewablePostTypes === []) {
+            return [];
         }
 
         // phpcs:disable WordPress.DB.SlowDBQuery.slow_db_query_meta_key,WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Event-driven template assignment discovery intentionally queries the core page-template meta and returns IDs only.
@@ -232,7 +381,7 @@ final class TemplateProvider implements StructuralContainerProviderInterface
         // phpcs:enable WordPress.DB.SlowDBQuery.slow_db_query_meta_key,WordPress.DB.SlowDBQuery.slow_db_query_meta_value
 
         if (!is_array($candidateIds)) {
-            return new StructuralContainerResolution([], [], true, true, true);
+            return null;
         }
 
         $directTargetIds = [];
@@ -250,20 +399,7 @@ final class TemplateProvider implements StructuralContainerProviderInterface
             $directTargetIds[] = (int) $candidate->ID;
         }
 
-        $directTargetIds = ContentVisibility::normalizePostIds($directTargetIds);
-
-        Debug::verbose(sprintf(
-            'wp_template provider: post_id=%d template_slug=%s direct=%d',
-            $postId,
-            sanitize_key($templateSlug),
-            count($directTargetIds)
-        ));
-
-        if (empty($directTargetIds)) {
-            return new StructuralContainerResolution([], [], false, false, false);
-        }
-
-        return new StructuralContainerResolution($directTargetIds, [], true, false, false);
+        return ContentVisibility::normalizePostIds($directTargetIds);
     }
 
     /**

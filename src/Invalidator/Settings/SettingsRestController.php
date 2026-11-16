@@ -6,6 +6,8 @@ namespace Ekesto\CacheInvalidator\Settings;
 use Ekesto\CacheInvalidator\InvalidatorRuntime;
 use Ekesto\CacheInvalidator\Settings;
 use Ekesto\CacheAutopilot\AccessControl;
+use Ekesto\CacheAutopilot\PluginMetadata;
+use Ekesto\CacheAutopilot\Support\ExportFilename;
 
 /**
  * Registers and handles Settings REST endpoints.
@@ -45,6 +47,12 @@ final class SettingsRestController
         register_rest_route(Settings::REST_NAMESPACE, Settings::REST_SETTINGS_ROUTE, [
             'methods' => 'GET',
             'callback' => [$this, 'getSettingsRest'],
+            'permission_callback' => static fn(): bool => AccessControl::userCanManage(),
+        ]);
+
+        register_rest_route(Settings::REST_NAMESPACE, Settings::REST_SETTINGS_ROUTE . '/export', [
+            'methods' => 'GET',
+            'callback' => [$this, 'getSupportSnapshotRest'],
             'permission_callback' => static fn(): bool => AccessControl::userCanManage(),
         ]);
 
@@ -103,6 +111,22 @@ final class SettingsRestController
         $response = new \WP_REST_Response($payload, 200);
 
         return $this->applyRestNoCache($response);
+    }
+
+    /**
+     * Return the saved Invalidator settings for support.
+     *
+     * @return \WP_REST_Response Private settings snapshot.
+     */
+    public function getSupportSnapshotRest(): \WP_REST_Response
+    {
+        return $this->applyRestNoCache(new \WP_REST_Response([
+            'format_version' => 1,
+            'engine' => 'cache-invalidator',
+            'plugin_version' => PluginMetadata::VERSION,
+            'download_filename' => ExportFilename::build('cache-invalidator-settings', 'json'),
+            'settings' => $this->repository->getSupportSnapshot(),
+        ]));
     }
 
     /**

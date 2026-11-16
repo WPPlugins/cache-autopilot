@@ -15,6 +15,7 @@ use Ekesto\CacheInvalidator\Core\TrustDecider;
 use Ekesto\CacheInvalidator\Integrations\Multilingual\FanoutPolicy;
 use Ekesto\CacheInvalidator\Integrations\Multilingual\LanguageResolverFactory;
 use Ekesto\CacheInvalidator\Integrations\Multilingual\LanguageResolverInterface;
+use Ekesto\CacheInvalidator\Integrations\Multilingual\PatternRenderLanguageResolverInterface;
 use Ekesto\CacheInvalidator\Resolvers\RelationshipGraphResolver;
 use Ekesto\CacheInvalidator\Resolvers\RelationshipResolver;
 use Ekesto\CacheInvalidator\Support\Debug;
@@ -46,6 +47,12 @@ final class AsyncInvalidationProcessor
     {
         if (get_transient(self::LOCK_KEY)) {
             Debug::log('Async processor skipped: lock held by another process');
+            AsyncInvalidationQueue::schedulePendingWork();
+            return;
+        }
+        if (GlobalInvalidationExecutor::isFullInvalidationActive()) {
+            // Leave durable work for a drain that can obtain its own delivery result.
+            AsyncInvalidationQueue::schedulePendingWork();
             return;
         }
         set_transient(self::LOCK_KEY, time(), self::LOCK_TTL);
@@ -86,7 +93,7 @@ final class AsyncInvalidationProcessor
             return;
         }
 
-        $drained = AsyncInvalidationQueue::drain();
+        $drained = AsyncInvalidationQueue::drain(true);
         $jobs = $drained['items'];
         $processedKeys = $drained['keys'];
         $createdMap = $drained['created_map'] ?? [];
@@ -114,10 +121,13 @@ final class AsyncInvalidationProcessor
         $triggerPostTypes = [];
         $fanoutModes = [];
         $fanoutLanguages = [];
+        $exactTargetLanguages = [];
         $jobCorrelationIds = [];
         $globalInvalidationEscalated = false;
+        $globalPurgeConfirmed = false;
+        $completedTailKeys = [];
 
-        foreach ($jobs as $job) {
+        foreach ($jobs as $index => $job) {
             $triggerLanguage = is_string($job['trigger_language'] ?? null) ? $job['trigger_language'] : null;
             $triggerClass = sanitize_key((string) ($job['trigger_class'] ?? 'async'));
             $triggerKind = sanitize_key((string) ($job['trigger_kind'] ?? 'post'));
@@ -129,13 +139,13 @@ final class AsyncInvalidationProcessor
             }
 
             if ($triggerKind === 'queue_overflow') {
-                self::executeGlobalInvalidationForQueueOverflow($job, $adapter, $resolver);
+                $globalPurgeConfirmed = self::executeGlobalInvalidationForQueueOverflow($job, $adapter, $resolver);
                 $globalInvalidationEscalated = true;
                 break;
             }
 
             if (self::shouldEscalateTaxonomyJobToGlobalInvalidation($job, $triggerKind)) {
-                self::executeGlobalInvalidationForTaxonomyJob(
+                $globalPurgeConfirmed = self::executeGlobalInvalidationForTaxonomyJob(
                     $job,
                     $adapter,
                     $resolver,
@@ -209,20 +219,68 @@ final class AsyncInvalidationProcessor
                     'correlation_id' => $job['correlation_id'] ?? '',
                 ]);
 
+                $completedTailKeys[] = $processedKeys[$index];
                 continue;
             }
 
             // 1. Purge immediate targets (pages + URL targets).
             $immediateIds = is_array($job['immediate_target_page_ids'] ?? null) ? $job['immediate_target_page_ids'] : [];
             $immediateUrls = is_array($job['immediate_target_urls'] ?? null) ? $job['immediate_target_urls'] : [];
-            $immediateResult = PurgeCoordinator::prepareTargets(
-                $immediateIds,
-                $immediateUrls,
-                $adapter,
-                $resolver,
-                $triggerLanguage,
-                $fanoutContext
-            );
+            $isExactPatternJob = $triggerKind === 'structural_targets' && $triggerPostType === 'wp_block'
+                && $jobReason === 'synced_pattern_change' && array_key_exists('exact_post_targets', $job);
+            if ($isExactPatternJob) {
+                $targets = PurgeCoordinator::validateExactPatternTargets($job['exact_post_targets']);
+                if ($targets === null || !$resolver instanceof PatternRenderLanguageResolverInterface) {
+                    $pattern = get_post((int) ($job['trigger_post_id'] ?? 0));
+                    $global = InvalidatorRuntime::settingsRepository()->getGlobalInvalidation();
+                    $default = (bool) ($global['pattern_global_fallback_enabled'] ?? true);
+                    $resolution = [
+                        'uncertain' => true,
+                        'uncertain_due_to_context' => true,
+                        'fallback_reason_hint' => 'queued_pattern_targets_unavailable',
+                    ];
+                    $fallback = $pattern instanceof \WP_Post
+                        ? (bool) apply_filters('ekesto_ci_should_fallback_global', $default, $pattern, $resolution)
+                        : $default;
+                    Debug::log('async_exact_pattern_targets_unavailable', [
+                        'correlation_id' => $jobCorrelationId,
+                        'trigger_post_id' => (int) ($job['trigger_post_id'] ?? 0),
+                        'fallback' => $fallback,
+                    ]);
+                    if ($fallback) {
+                        $outcome = GlobalInvalidationExecutor::executeGlobalInvalidation(
+                            $adapter,
+                            $resolver,
+                            $triggerLanguage,
+                            'synced_pattern_change_fallback',
+                            array_merge($fanoutContext, [
+                                'intent' => 'GLOBAL_INVALIDATION',
+                                'resolution' => 'GLOBAL_INVALIDATION',
+                                'trigger_event' => 'synced_pattern_change_fallback',
+                                'fallback' => true,
+                                'fallback_reason' => 'resolver_uncertain',
+                                'correlation_id' => $jobCorrelationId,
+                            ]),
+                            requirePurge: true
+                        );
+                        $globalPurgeConfirmed = !empty($outcome['full_purge']);
+                        $globalInvalidationEscalated = true;
+                        break;
+                    }
+                    continue;
+                }
+                $immediateResult = PurgeCoordinator::prepareExactPatternTargets($targets, $adapter, $resolver);
+                $exactTargetLanguages = array_merge($exactTargetLanguages, $immediateResult['exact_target_languages']);
+            } else {
+                $immediateResult = PurgeCoordinator::prepareTargets(
+                    $immediateIds,
+                    $immediateUrls,
+                    $adapter,
+                    $resolver,
+                    $triggerLanguage,
+                    $fanoutContext
+                );
+            }
             self::$preparedPlans[] = $immediateResult;
             $emittedUrls = (array) ($immediateResult['candidate_emission_urls'] ?? $immediateResult['emitted_urls'] ?? []);
 
@@ -241,7 +299,7 @@ final class AsyncInvalidationProcessor
             if (!empty($immediateTrustedUrls)) {
                 $allTrustedUrls = array_merge(
                     $allTrustedUrls,
-                    FanoutPolicy::expandUrls($immediateTrustedUrls, $resolver, $jobFanoutLanguages)
+                    $isExactPatternJob ? $emittedUrls : FanoutPolicy::expandUrls($immediateTrustedUrls, $resolver, $jobFanoutLanguages)
                 );
             }
             $immediatePaginationUrls = is_array($job['immediate_pagination_urls'] ?? null)
@@ -281,7 +339,8 @@ final class AsyncInvalidationProcessor
                     $adapter,
                     $resolver,
                     $processedPostCount,
-                    $jobFanoutLanguages
+                    $jobFanoutLanguages,
+                    !empty($immediateResult['preserve_resolved_post_ids'])
                 );
                 $allPurgedUrls = array_merge($allPurgedUrls, $deepUrls);
             } elseif ($triggerKind === 'taxonomy_assign') {
@@ -306,6 +365,15 @@ final class AsyncInvalidationProcessor
         }
 
         if ($globalInvalidationEscalated) {
+            if (!$globalPurgeConfirmed) {
+                if ($completedTailKeys !== []) {
+                    AsyncInvalidationQueue::removeProcessed($completedTailKeys, $createdMap);
+                }
+                AsyncInvalidationQueue::schedulePendingWork();
+                Debug::log('Async global purge unconfirmed; remaining jobs retained');
+                return;
+            }
+            // The confirmed purge followed the entire claimed snapshot. Phase 3 keeps later writes separate.
             AsyncInvalidationQueue::removeProcessed($processedKeys, $createdMap);
             Debug::info('Async processor completed via global escalation', [
                 'jobs' => count($jobs),
@@ -351,6 +419,9 @@ final class AsyncInvalidationProcessor
             'pagination_urls' => $paginationUrls,
             'pagination_context' => $paginationContext,
         ];
+        if ($exactTargetLanguages !== []) {
+            $context['exact_target_languages'] = array_values(array_unique($exactTargetLanguages));
+        }
         if ($emissionCorrelationId !== '') {
             $context['correlation_id'] = $emissionCorrelationId;
         }
@@ -387,11 +458,17 @@ final class AsyncInvalidationProcessor
      * @param CacheAdapterInterface $adapter Adapter.
      * @param LanguageResolverInterface|null $resolver Resolver.
      * @param string[] $languages Languages.
+     * @param bool $preserveResolvedPostIds Keep each resolved post in its own language.
      * @return array<string,mixed> Result.
      */
-    private static function preparePostIds(array $postIds, CacheAdapterInterface $adapter, ?LanguageResolverInterface $resolver, array $languages): array
-    {
-        $plan = PurgeCoordinator::prepareResolvedTargets($postIds, [], $adapter, $resolver, $languages);
+    private static function preparePostIds(
+        array $postIds,
+        CacheAdapterInterface $adapter,
+        ?LanguageResolverInterface $resolver,
+        array $languages,
+        bool $preserveResolvedPostIds = false
+    ): array {
+        $plan = PurgeCoordinator::prepareResolvedTargets($postIds, [], $adapter, $resolver, $languages, $preserveResolvedPostIds);
         self::$preparedPlans[] = $plan;
         return (array) ($plan['candidate_emission_urls'] ?? []);
     }
@@ -447,6 +524,7 @@ final class AsyncInvalidationProcessor
      * @param LanguageResolverInterface|null $resolver
      * @param int                          $processedPostCount
      * @param string[]                     $fanoutLanguages
+     * @param bool                         $preserveResolvedPostIds Keep relationship hosts in their own languages.
      * @return string[]
      */
     private static function processPostTrigger(
@@ -454,7 +532,8 @@ final class AsyncInvalidationProcessor
         CacheAdapterInterface $adapter,
         ?LanguageResolverInterface $resolver,
         int &$processedPostCount,
-        array $fanoutLanguages
+        array $fanoutLanguages,
+        bool $preserveResolvedPostIds
     ): array {
         $triggerPostId = (int) ($job['trigger_post_id'] ?? 0);
         $triggerPostType = sanitize_key((string) ($job['trigger_post_type'] ?? ''));
@@ -541,7 +620,8 @@ final class AsyncInvalidationProcessor
                             $toIds,
                             $adapter,
                             $resolver,
-                            $fanoutLanguages
+                            $fanoutLanguages,
+                            $preserveResolvedPostIds
                         ));
                     }
                 }
@@ -703,13 +783,13 @@ final class AsyncInvalidationProcessor
      * @param array<string,mixed>           $job
      * @param CacheAdapterInterface         $adapter
      * @param LanguageResolverInterface|null $resolver
-     * @return void
+     * @return bool Whether the full purge was confirmed.
      */
     private static function executeGlobalInvalidationForQueueOverflow(
         array $job,
         CacheAdapterInterface $adapter,
         ?LanguageResolverInterface $resolver
-    ): void {
+    ): bool {
         $pendingItems = (int) ($job['pending_items'] ?? 0);
         $asyncDecision = InvalidatorRuntime::settingsRepository()->getAsyncSchedulingDecision();
         $asyncMode = (string) ($asyncDecision['async_mode'] ?? 'off');
@@ -727,7 +807,7 @@ final class AsyncInvalidationProcessor
             'reason' => 'queue_overflow',
         ]);
 
-        GlobalInvalidationExecutor::executeGlobalInvalidation(
+        $outcome = GlobalInvalidationExecutor::executeGlobalInvalidation(
             $adapter,
             $resolver,
             null,
@@ -745,8 +825,10 @@ final class AsyncInvalidationProcessor
                 'resolution' => 'GLOBAL_INVALIDATION',
                 'fallback' => true,
                 'fallback_reason' => 'queue_overflow',
-            ]
+            ],
+            requirePurge: true
         );
+        return !empty($outcome['full_purge']);
     }
 
     /**
@@ -778,7 +860,7 @@ final class AsyncInvalidationProcessor
      * @param string                       $triggerKind
      * @param string                       $jobReason
      * @param string                       $triggerPostType
-     * @return void
+     * @return bool Whether the full purge was confirmed.
      */
     private static function executeGlobalInvalidationForTaxonomyJob(
         array $job,
@@ -788,7 +870,7 @@ final class AsyncInvalidationProcessor
         string $triggerKind,
         string $jobReason,
         string $triggerPostType
-    ): void {
+    ): bool {
         $reason = $jobReason !== '' ? $jobReason : 'taxonomy_term_change';
         $taxonomy = sanitize_key((string) ($job['taxonomy'] ?? ''));
         $triggerPostId = (int) ($job['trigger_post_id'] ?? 0);
@@ -812,7 +894,7 @@ final class AsyncInvalidationProcessor
             'post_types' => $groups,
         ]);
 
-        GlobalInvalidationExecutor::executeGlobalInvalidation(
+        $outcome = GlobalInvalidationExecutor::executeGlobalInvalidation(
             $adapter,
             $resolver,
             $triggerLanguage,
@@ -835,7 +917,9 @@ final class AsyncInvalidationProcessor
                 'fallback_reason' => '',
                 'full_flush_escalation' => true,
                 'full_flush_escalation_source' => 'taxonomy',
-            ]
+            ],
+            requirePurge: true
         );
+        return !empty($outcome['full_purge']);
     }
 }

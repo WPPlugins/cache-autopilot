@@ -18,6 +18,7 @@ final class FanoutPolicy
 {
     public const MODE_SAME_LANGUAGE = 'same_language';
     public const MODE_ALL_LANGUAGES = 'all_languages';
+    public const MODE_RESOLVED_TARGETS = 'resolved_targets';
 
     /**
      * Resolve effective fanout mode for the given trigger context.
@@ -31,9 +32,10 @@ final class FanoutPolicy
      * - trigger_language_available (bool, optional)
      *
      * @param array<string,mixed> $context Runtime context.
+     * @param bool                $includeTargetMode Include the internal resolved-target mode.
      * @return string One of MODE_* constants.
      */
-    public static function resolveMode(array $context): string
+    public static function resolveMode(array $context, bool $includeTargetMode = false): string
     {
         $postToggle = !empty($context['multilingual_fanout_post_triggers_enabled']);
         $nonPostToggle = !empty($context['multilingual_fanout_non_post_triggers_enabled']);
@@ -66,6 +68,9 @@ final class FanoutPolicy
         // Premium fanout-mode override (no-op in Lite). The override filter is
         // applied only inside the premium multilingual provider.
         $filtered = MultilingualProviderRegistry::current()->filterFanoutMode($mode, $context);
+        if ($filtered === self::MODE_RESOLVED_TARGETS) {
+            return $includeTargetMode ? self::MODE_RESOLVED_TARGETS : self::MODE_SAME_LANGUAGE;
+        }
 
         return self::normalizeMode((string) $filtered, $mode);
     }
@@ -76,19 +81,21 @@ final class FanoutPolicy
      * @param LanguageResolverInterface|null $resolver Active resolver.
      * @param string|null $triggerLanguage Trigger language code.
      * @param array<string,mixed> $context Runtime context.
+     * @param string|null $mode Already resolved public fanout mode, if available.
      * @return string[]
      */
     public static function resolveTargetLanguages(
         ?LanguageResolverInterface $resolver,
         ?string $triggerLanguage,
-        array $context
+        array $context,
+        ?string $mode = null
     ): array {
         if ($resolver === null) {
             return [];
         }
 
         $triggerLanguage = is_string($triggerLanguage) ? trim($triggerLanguage) : '';
-        $mode = self::resolveMode($context);
+        $mode ??= self::resolveMode($context);
 
         if ($mode === self::MODE_SAME_LANGUAGE && $triggerLanguage === '') {
             return [];

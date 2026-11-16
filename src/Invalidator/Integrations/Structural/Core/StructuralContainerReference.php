@@ -12,16 +12,20 @@ final class StructuralContainerReference
 
     private string $postType;
 
+    private ?string $renderLanguage;
+
     /**
      * Build a structural container reference.
      *
      * @param int    $postId Post ID.
      * @param string $postType Post type key.
+     * @param string|null $renderLanguage Language in which this dependency is rendered.
      */
-    public function __construct(int $postId, string $postType)
+    public function __construct(int $postId, string $postType, ?string $renderLanguage = null)
     {
         $this->postId = absint($postId);
         $this->postType = sanitize_key($postType);
+        $this->renderLanguage = $renderLanguage;
     }
 
     /**
@@ -45,12 +49,22 @@ final class StructuralContainerReference
     }
 
     /**
+     * Return the optional render scope of this dependency.
+     *
+     * @return string|null
+     */
+    public function renderLanguage(): ?string
+    {
+        return $this->renderLanguage;
+    }
+
+    /**
      * Return the canonical identity key.
      *
      * @return string
      */
     public function canonicalKey(): string
     {
-        return $this->postType . ':' . $this->postId;
+        return $this->postType . ':' . $this->postId . ($this->renderLanguage === null ? '' : ':' . $this->renderLanguage);
     }
 }

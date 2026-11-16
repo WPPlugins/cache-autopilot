@@ -877,7 +877,7 @@ export default function App() {
                                 __("v%s", "cache-autopilot"),
                                 pluginVersion,
                             )}
-                            <small className='wp-exclude-emoji' aria-hidden='true'>&nbsp;↗</small>
+                            <small className='wp-exclude-emoji' aria-hidden='true'>↗</small>
                         </a>
                     </span>
                     <span
@@ -894,7 +894,7 @@ export default function App() {
                             rel='noopener noreferrer'
                         >
                             {__("Docs", "cache-autopilot")}
-                            <small className='wp-exclude-emoji' aria-hidden='true'>&nbsp;↗</small>
+                            <small className='wp-exclude-emoji' aria-hidden='true'>↗</small>
                         </a>
                     </span>
                     {typeof cachePluginSetupUrl === "string" && cachePluginSetupUrl && (
@@ -912,7 +912,7 @@ export default function App() {
                                     rel='noopener noreferrer'
                                 >
                                     {__("Cache plugin setup", "cache-autopilot")}
-                                    <small className='wp-exclude-emoji' aria-hidden='true'>&nbsp;↗</small>
+                                    <small className='wp-exclude-emoji' aria-hidden='true'>↗</small>
                                 </a>
                             </span>
                         </>

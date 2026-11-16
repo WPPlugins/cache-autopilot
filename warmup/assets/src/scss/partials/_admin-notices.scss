@@ -1,3 +1,5 @@
+@use "variables" as *;
+
 .ekesto-cache-autopilot-notice {
     &__actions {
         display: flex;
@@ -6,5 +8,19 @@
         gap: 12px;
         margin: .5em 0;
         padding: 2px;
+    }
+
+    & &__external-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25em;
+
+        > small {
+            color: $color-text-meta;
+        }
+
+        &:is(:hover, :focus-visible) > small {
+            color: inherit;
+        }
     }
 }

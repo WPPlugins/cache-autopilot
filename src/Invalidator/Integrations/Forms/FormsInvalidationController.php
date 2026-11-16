@@ -98,15 +98,6 @@ final class FormsInvalidationController
             return;
         }
 
-        if (GlobalInvalidationExecutor::hasGlobalInvalidationRun()) {
-            $summary['outcome'] = 'skipped_terminal_global_already_run';
-            $summary['resolution'] = 'skipped';
-            $summary['fallback'] = false;
-            $summary['fallback_reason'] = 'terminal_global_already_run';
-            $this->logSummary($summary);
-            return;
-        }
-
         $resolution = $this->resolver->resolveReferencedPostIds($adapter, $normalizedFormId, $context);
         $resolutionPayload = $resolution->toArray();
         $summary['references'] = count($resolution->postIds());

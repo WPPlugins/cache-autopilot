@@ -1,5 +1,6 @@
 import { __, sprintf } from "@wordpress/i18n";
 import { Notice } from "@wordpress/components";
+import ServerCronNotice from "../components/ServerCronNotice";
 import SimpleModePanel from "../components/SimpleModePanel";
 import CustomSection from "../components/CustomSection";
 import {
@@ -508,14 +509,7 @@ export default function SettingsTab({
                         checked={async_enabled}
                         onChange={(val) => update("async_enabled", val)}
                     />
-                    {cronDisabled && async_enabled && (
-                        <Notice status='warning' isDismissible={false}>
-                            {__(
-                                "DISABLE_WP_CRON is active. Async execution requires a server cron calling wp-cron.php every 1–5 minutes.",
-                                "cache-autopilot",
-                            )}
-                        </Notice>
-                    )}
+                    {cronDisabled && async_enabled && <ServerCronNotice />}
                 </div>
                 <NextNumberControl
                     label={__("Delay (seconds)", "cache-autopilot")}

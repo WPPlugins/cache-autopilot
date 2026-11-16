@@ -47,7 +47,6 @@ final class Triggers
         add_action('created_term', [self::class, 'handleTaxonomyLifecycle'], 20, 3);
         add_action('edited_term', [self::class, 'handleTaxonomyLifecycle'], 20, 3);
         add_action('delete_term', [self::class, 'handleTaxonomyLifecycleDelete'], 20, 5);
-        add_action('updated_option', [self::class, 'handleUpdatedOption'], 20, 3);
         add_action('init', [self::class, 'detectPostTypeStructureChange'], 100);
     }
 

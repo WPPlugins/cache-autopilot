@@ -15,6 +15,7 @@ use Ekesto\CacheInvalidator\Integrations\Multilingual\FanoutPolicy;
 use Ekesto\CacheInvalidator\Integrations\Multilingual\Internal\ObjectSiblingResolver;
 use Ekesto\CacheInvalidator\Integrations\Multilingual\LanguageResolverFactory;
 use Ekesto\CacheInvalidator\Integrations\Multilingual\LanguageResolverInterface;
+use Ekesto\CacheInvalidator\Integrations\Multilingual\PatternRenderLanguageResolverInterface;
 use Ekesto\CacheInvalidator\Integrations\Multilingual\ResolverContext;
 use Ekesto\CacheInvalidator\Integrations\Multilingual\ResolverMetadataInterface;
 use Ekesto\CacheInvalidator\Resolvers\ArchiveResolver;
@@ -54,8 +55,11 @@ final class InvalidationEngine
      */
     private static array $elementorPresentationDeletionSnapshots = [];
 
-    /** @var array<int,\WP_Post> Request-local post states captured before database updates. */
-    private static array $postUpdateSnapshots = [];
+    /** @var array<int,array{id:int,before:array,after:array,pre_hook:array}> Pending date states keyed by the native writer's stack position. */
+    private static array $dateArchiveWrites = [];
+
+    /** @var \WeakMap<\WP_Post,array{claimed:bool,date_write:?array}>|null Published save operations in this request. */
+    private static ?\WeakMap $publishedSaveOperations = null;
 
     /** Prefix for atomic, cross-request content lifecycle correlation leases. */
     private const OPTION_CONTENT_LIFECYCLE_CORRELATION_PREFIX = 'ekesto_ca_content_correlation_';
@@ -142,6 +146,7 @@ final class InvalidationEngine
      */
     public static function registerHooks(): void
     {
+        add_filter('wp_insert_post_data', [self::class, 'discardAbandonedDateArchiveWrites']);
         add_action('pre_post_update', [self::class, 'handlePrePostUpdate'], 10, 2);
         add_action('transition_post_status', [self::class, 'handleTransitionPostStatus'], 10, 3);
         add_action('save_post', [self::class, 'handleSavePost'], 20, 3);
@@ -151,7 +156,29 @@ final class InvalidationEngine
     }
 
     /**
-     * Capture the old native Post state before WordPress writes an update.
+     * Start a new native write at this stack position, retiring any failed write that left no transition.
+     *
+     * @param array<string,mixed> $data WordPress post data.
+     * @return array<string,mixed> Unchanged post data.
+     */
+    public static function discardAbandonedDateArchiveWrites(array $data): array
+    {
+        if (self::$dateArchiveWrites !== []) {
+            $stack = array_reverse(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
+            $depth = self::dateArchiveWriterDepth($stack, 'apply_filters');
+            if ($depth !== null) {
+                foreach (array_keys(self::$dateArchiveWrites) as $pendingDepth) {
+                    if ($pendingDepth >= $depth) {
+                        unset(self::$dateArchiveWrites[$pendingDepth]);
+                    }
+                }
+            }
+        }
+        return $data;
+    }
+
+    /**
+     * Capture the stored and incoming date states before WordPress writes an update.
      *
      * @param int                 $postId Post ID.
      * @param array<string,mixed> $data   Incoming post data.
@@ -159,23 +186,150 @@ final class InvalidationEngine
      */
     public static function handlePrePostUpdate(int $postId, array $data): void
     {
-        unset($data);
         $postId = absint($postId);
         if (
             $postId <= 0
+            || ($data['post_type'] ?? null) !== 'post'
             || !InvalidatorRuntime::settingsRepository()->isInvalidationEnabled()
             || !self::dateArchivesAreEnabled()
-            || isset(self::$postUpdateSnapshots[$postId])
         ) {
             return;
         }
 
-        $post = get_post($postId);
-        if (!$post instanceof \WP_Post || sanitize_key((string) $post->post_type) !== 'post') {
+        $stack = array_reverse(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
+        $depth = self::dateArchiveWriterDepth($stack, 'do_action');
+        if ($depth === null || isset(self::$dateArchiveWrites[$depth])) {
             return;
         }
+        $before = self::readDateArchiveRow($postId);
+        if ($before !== null) {
+            self::$dateArchiveWrites[$depth] = [
+                'id' => $postId,
+                'before' => $before,
+                'after' => array_intersect_key($data, $before),
+                'pre_hook' => $stack[$depth + 1],
+            ];
+        }
+    }
 
-        self::$postUpdateSnapshots[$postId] = clone $post;
+    /**
+     * Locate the operation that directly dispatched this Core hook.
+     *
+     * @param array<int,array<string,mixed>> $stack PHP frames in caller order.
+     * @param string $dispatch Function Core calls to dispatch this hook.
+     * @return int|null Stable stack position for this writer until it returns.
+     */
+    private static function dateArchiveWriterDepth(array $stack, string $dispatch): ?int
+    {
+        $hookDepth = null;
+        for ($depth = count($stack) - 2; $depth >= 0; --$depth) {
+            $frame = $stack[$depth];
+            if (isset($frame['class'])) {
+                continue;
+            }
+            if ($hookDepth === null && in_array($frame['function'], ['do_action', 'apply_filters', 'do_action_ref_array', 'apply_filters_ref_array'], true)) {
+                $hookDepth = $depth;
+            }
+            if (in_array($frame['function'], ['wp_insert_post', 'wp_publish_post'], true)) {
+                $expectedHookDepth = $depth + ($dispatch === 'wp_transition_post_status' ? 2 : 1);
+                return $hookDepth === $expectedHookDepth && $stack[$depth + 1]['function'] === $dispatch ? $depth : null;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Read the committed date state without using WordPress's post-object cache.
+     *
+     * @param int $postId Post ID.
+     * @return array<string,string>|null Stored date, status and post type.
+     */
+    private static function readDateArchiveRow(int $postId): ?array
+    {
+        global $wpdb;
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- A metadata hook can see a written row while the post cache still holds its predecessor.
+        $row = $wpdb->get_row($wpdb->prepare(
+            "SELECT post_date, post_status, post_type FROM {$wpdb->posts} WHERE ID = %d",
+            $postId
+        ), ARRAY_A);
+        return isset($row['post_date'], $row['post_status'], $row['post_type']) ? [
+            'post_date' => (string) $row['post_date'],
+            'post_status' => (string) $row['post_status'],
+            'post_type' => (string) $row['post_type'],
+        ] : null;
+    }
+
+    /**
+     * Consume only this native update's state and rebase any suspended same-post update that has yet to write.
+     *
+     * @param int $postId Transition post ID.
+     * @return array{before:array,after:array}|null Date state for this write, when captured.
+     */
+    private static function takeDateArchiveWrite(int $postId): ?array
+    {
+        if (self::$dateArchiveWrites === []) {
+            return null;
+        }
+        $stack = array_reverse(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
+        $depth = self::dateArchiveWriterDepth($stack, 'wp_transition_post_status');
+        if ($depth === null) {
+            return null;
+        }
+        $write = null;
+        $latest = null;
+        $stackWithArgs = null;
+        foreach (self::$dateArchiveWrites as $pendingDepth => $pending) {
+            if ($pendingDepth >= $depth) {
+                unset(self::$dateArchiveWrites[$pendingDepth]);
+                if ($pendingDepth === $depth && $pending['id'] === $postId && $stack[$depth]['function'] === 'wp_insert_post') {
+                    $write = ['before' => $pending['before'], 'after' => $pending['after'] + $pending['before']];
+                }
+                continue;
+            }
+            if ($pending['id'] !== $postId) {
+                continue;
+            }
+            $parentCall = $stack[$pendingDepth + 1];
+            $beforeParentWrite = $parentCall === $pending['pre_hook'];
+            if (!$beforeParentWrite && $parentCall['function'] === 'update' && isset($parentCall['class'])) {
+                // A wpdb query filter can also reenter before the main row update executes.
+                global $wpdb;
+                $stackWithArgs ??= array_reverse(debug_backtrace(0));
+                $args = $stackWithArgs[$pendingDepth + 1]['args'] ?? [];
+                $whereId = $args[2]['ID'] ?? null;
+                // wpdb normalizes each field into a value/format pair before calling query().
+                if (is_array($whereId)) {
+                    $whereId = $whereId['value'] ?? null;
+                }
+                $beforeParentWrite = ($args[0] ?? null) === $wpdb->posts
+                    && (int) $whereId === $postId
+                    && is_array($args[1] ?? null)
+                    && array_intersect_key($args[1], $pending['after']) !== [];
+            }
+            if ($beforeParentWrite) {
+                // Use the stored row in case another nested write already superseded this child.
+                $latest ??= self::readDateArchiveRow($postId);
+                if ($latest !== null) {
+                    self::$dateArchiveWrites[$pendingDepth]['before'] = $latest;
+                }
+            }
+        }
+        return $write;
+    }
+
+    /**
+     * Cover the recorded published date when Core's status or an existing dedupe guard skips normal delivery.
+     *
+     * @param \WP_Post $post Post passed by Core.
+     * @param string $reason Invalidation reason.
+     * @param array|null $dateWrite State belonging to this native write.
+     * @return void
+     */
+    private static function invalidateDepartedDateArchives(\WP_Post $post, string $reason, ?array $dateWrite): void
+    {
+        if (($dateWrite['before']['post_status'] ?? null) === 'publish') {
+            self::invalidateForPost($post, $reason, dateWrite: $dateWrite, dateArchivesOnly: true);
+        }
     }
 
     /**
@@ -198,7 +352,18 @@ final class InvalidationEngine
         }
 
         $postId = (int) $postObj->ID;
-        $oldPost = self::$postUpdateSnapshots[$postId] ?? clone $postObj;
+        $dateWrite = self::takeDateArchiveWrite($postId);
+        if ($newStatus === 'publish') {
+            // Core passes this instance on to save_post. wp_publish_post() can
+            // accept a caller's existing instance, so start a fresh claim here.
+            $operations = self::$publishedSaveOperations ??= new \WeakMap();
+            $operations[$postObj] = [
+                'claimed' => false,
+                'date_write' => $dateWrite,
+            ];
+        }
+
+        $oldPost = clone $postObj;
         $oldPost->post_status = $oldStatus;
         if ($oldStatus === 'publish' && $newStatus === 'trash') {
             if (self::handleElementorPresentationTrashTransition($postObj)) {
@@ -214,13 +379,15 @@ final class InvalidationEngine
             }
 
             if (self::shouldSkipDuplicateEvent($postId, 'deleted:content')) {
+                self::invalidateDepartedDateArchives($postObj, 'deleted', $dateWrite);
                 return;
             }
 
             self::invalidateForPost(
                 post: $postObj,
                 reason: 'deleted',
-                previousPost: $oldPost
+                previousPost: $oldPost,
+                dateWrite: $dateWrite
             );
             return;
         }
@@ -235,13 +402,15 @@ final class InvalidationEngine
             }
 
             if (self::shouldSkipDuplicateEvent($postId, 'access_restricted:content')) {
+                self::invalidateDepartedDateArchives($postObj, 'access_restricted', $dateWrite);
                 return;
             }
 
             self::invalidateForPost(
                 post: $postObj,
                 reason: 'access_restricted',
-                previousPost: $oldPost
+                previousPost: $oldPost,
+                dateWrite: $dateWrite
             );
             return;
         }
@@ -260,17 +429,22 @@ final class InvalidationEngine
             }
 
             if (self::shouldSkipDuplicateEvent($postId, 'access_restricted:content')) {
+                self::invalidateDepartedDateArchives($postObj, 'access_restricted', $dateWrite);
                 return;
             }
 
             self::invalidateForPost(
                 post: $postObj,
                 reason: 'access_restricted',
-                previousPost: $oldPost
+                previousPost: $oldPost,
+                dateWrite: $dateWrite
             );
             return;
         }
 
+        if ($newStatus !== 'publish') {
+            self::invalidateDepartedDateArchives($postObj, 'access_restricted', $dateWrite);
+        }
         if ($oldStatus === 'publish' || $newStatus !== 'publish') {
             return;
         }
@@ -305,9 +479,6 @@ final class InvalidationEngine
             return;
         }
 
-        $previousPost = self::$postUpdateSnapshots[$postId] ?? null;
-        unset(self::$postUpdateSnapshots[$postId]);
-
         if (self::shouldSuppressElementorPresentationTrigger($post, 'save_post', false)) {
             return;
         }
@@ -316,21 +487,38 @@ final class InvalidationEngine
             return;
         }
 
-        // Canonical generic lifecycle owner: any non-structural save that ends published.
-        if ($post->post_status !== 'publish') {
+        $operation = self::$publishedSaveOperations[$post] ?? null;
+        $dateWrite = $operation['date_write'] ?? null;
+        $dateArchivesOnly = $post->post_status !== 'publish';
+        // A nested write can replace the object before Core sends this publication's save notification.
+        if ($postId <= 0 || ($dateArchivesOnly && ($dateWrite['after']['post_status'] ?? null) !== 'publish')) {
             return;
         }
 
-        if (self::shouldSkipDuplicateEvent($postId, 'update_published:content')) {
+        $eventKey = 'update_published:content';
+        $operations = self::$publishedSaveOperations ??= new \WeakMap();
+        $duplicate = $operation['claimed'] ?? false;
+        if (!$duplicate) {
+            // Claim before calling any listeners that may replay save_post.
+            $operations[$post] = ['claimed' => true, 'date_write' => null];
+        }
+        LifecycleProbe::log('dedupe_decision', $post, [
+            'dedupe_system' => 'generic_lifecycle',
+            'dedupe_decisions' => [
+                'event_key' => $eventKey,
+                'outcome' => $duplicate ? 'skip_claimed_save_operation' : 'claim',
+            ],
+        ]);
+        if ($duplicate) {
             return;
         }
 
         self::invalidateForPost(
             $post,
             'update_published',
-            self::resolveContentLifecycleCorrelationId($postId, 'update_published:content'),
-            $previousPost,
-            true
+            self::resolveContentLifecycleCorrelationId($postId, $eventKey),
+            dateWrite: $dateWrite,
+            dateArchivesOnly: $dateArchivesOnly
         );
     }
 
@@ -1344,13 +1532,15 @@ final class InvalidationEngine
      * @param CacheAdapterInterface          $adapter  Active cache adapter.
      * @param LanguageResolverInterface|null $resolver Language resolver.
      * @param string[]                       $fanoutLanguages Pre-resolved fanout languages.
+     * @param bool                           $preserveResolvedPostIds Purge each resolved ID in its own language.
      * @return string[] Purged URLs.
      */
     public static function purgePostIds(
         array $postIds,
         CacheAdapterInterface $adapter,
         ?LanguageResolverInterface $resolver,
-        array $fanoutLanguages
+        array $fanoutLanguages,
+        bool $preserveResolvedPostIds = false
     ): array {
         $postIds = array_values(array_unique(array_filter(
             array_map('absint', $postIds),
@@ -1367,10 +1557,16 @@ final class InvalidationEngine
         ))));
 
         if (LiteSpeedHttpPurgeDelivery::supportsPreparedDelivery($adapter)) {
-            $delivery = LiteSpeedHttpPurgeDelivery::deliverPostIds($postIds, $languages);
+            $delivery = $preserveResolvedPostIds
+                ? PurgeCoordinator::executePrepared(PurgeCoordinator::planResolvedTargets($postIds, [], $resolver, $languages, true))
+                : LiteSpeedHttpPurgeDelivery::deliverPostIds($postIds, $languages);
             return !empty($delivery['confirmed']) && is_array($delivery['post_urls'] ?? null)
                 ? $delivery['post_urls']
                 : [];
+        }
+
+        if ($preserveResolvedPostIds && $resolver !== null) {
+            return self::resolvePostsInOwnLanguage($postIds, $resolver, $adapter)['post_urls'];
         }
 
         if ($resolver !== null && $languages !== []) {
@@ -1466,11 +1662,20 @@ final class InvalidationEngine
      * @param int[] $postIds Post ids.
      * @param LanguageResolverInterface|null $resolver Resolver.
      * @param string[] $languages Languages.
+     * @param bool $preserveResolvedPostIds Resolve each ID in its own language.
      * @return array<string,mixed> Result.
      */
-    public static function preparePostTargets(array $postIds, ?LanguageResolverInterface $resolver, array $languages): array
-    {
+    public static function preparePostTargets(
+        array $postIds,
+        ?LanguageResolverInterface $resolver,
+        array $languages,
+        bool $preserveResolvedPostIds = false
+    ): array {
         $postIds = array_values(array_unique(array_filter(array_map('absint', $postIds))));
+        if ($preserveResolvedPostIds && $resolver !== null) {
+            return self::resolvePostsInOwnLanguage($postIds, $resolver);
+        }
+
         $languages = array_values(array_unique(array_filter(array_map(static fn($language): string => trim((string) $language), $languages))));
         $operations = [];
         $urls = [];
@@ -1525,6 +1730,47 @@ final class InvalidationEngine
     }
 
     /**
+     * Keep resolved IDs, including cross-language hosts and untranslated shared content.
+     *
+     * @param int[] $postIds Normalized post IDs.
+     * @param LanguageResolverInterface $resolver Active multilingual resolver.
+     * @param CacheAdapterInterface|null $adapter Purge immediately when supplied.
+     * @return array{operations: array<int,array<string,mixed>>, post_urls: string[]}
+     */
+    private static function resolvePostsInOwnLanguage(
+        array $postIds,
+        LanguageResolverInterface $resolver,
+        ?CacheAdapterInterface $adapter = null
+    ): array {
+        $operations = [];
+        $urls = [];
+        $previousLanguage = $resolver instanceof CurrentLanguageResolverInterface ? $resolver->getCurrentLanguage() : null;
+        try {
+            foreach ($postIds as $postId) {
+                if (!get_post_type($postId)) {
+                    continue;
+                }
+
+                $language = $resolver->getTriggerLanguage($postId);
+                $resolver->switchLanguage($language ?? $previousLanguage);
+                $operations[] = ['kind' => 'post', 'post_id' => $postId, 'language' => $language];
+                if ($adapter !== null && !$adapter->purgePostId($postId)) {
+                    continue;
+                }
+
+                $url = self::resolvePreciseEmissionUrlForPostId($postId);
+                if ($url !== '') {
+                    $urls[] = $language !== null ? $resolver->mapPermalink($url, $language) : $url;
+                }
+            }
+        } finally {
+            $resolver->switchLanguage($previousLanguage);
+        }
+
+        return ['operations' => $operations, 'post_urls' => array_values(array_unique(array_filter($urls)))];
+    }
+
+    /**
      * Resolves a post object from \WP_Post or ID.
      *
      * @param \WP_Post|int $post
@@ -1558,6 +1804,8 @@ final class InvalidationEngine
      * @param string        $correlationId Shared lifecycle correlation ID, when available.
      * @param \WP_Post|null $previousPost Previous post state, when captured before an update.
      * @param bool          $currentPostExists Whether the triggering post still exists after the event.
+     * @param array|null    $dateWrite Date state belonging to this native write.
+     * @param bool          $dateArchivesOnly Whether this write only needs archive coverage.
      * @return void
      */
     private static function invalidateForPost(
@@ -1565,19 +1813,11 @@ final class InvalidationEngine
         string $reason,
         string $correlationId = '',
         ?\WP_Post $previousPost = null,
-        bool $currentPostExists = true
+        bool $currentPostExists = true,
+        ?array $dateWrite = null,
+        bool $dateArchivesOnly = false
     ): void
     {
-        if (GlobalInvalidationExecutor::hasGlobalInvalidationRun()) {
-            Debug::log(sprintf(
-                'post invalidation skipped_terminal_global_already_run: reason=%s post_id=%d post_type=%s',
-                $reason,
-                (int) $post->ID,
-                sanitize_key((string) $post->post_type)
-            ));
-            return;
-        }
-
         $adapter = AdapterManager::getActiveAdapter();
         if ($adapter === null) {
             return;
@@ -1611,7 +1851,7 @@ final class InvalidationEngine
         $ptObj = get_post_type_object($postType);
         $isPubliclyQueryable = (bool) ($ptObj && !empty($ptObj->publicly_queryable));
 
-        $candidateConfiguredPostTypes = array_values(array_unique(array_merge(
+        $candidateConfiguredPostTypes = $dateArchivesOnly ? [] : array_values(array_unique(array_merge(
             [$postType],
             RelationshipGraphResolver::resolveAffectedHosts($postType)
         )));
@@ -1632,7 +1872,7 @@ final class InvalidationEngine
         $asyncScheduled = false;
         $isExcludedPostTypeDirectTargeting = false;
 
-        $baselineResult = WooCommerceIntegrationRegistry::current()->resolveProductBaseline($post);
+        $baselineResult = $dateArchivesOnly ? [] : WooCommerceIntegrationRegistry::current()->resolveProductBaseline($post);
         $baselineTargetPostIds = TrustDecider::normalizePostIds(
             is_array($baselineResult['post_ids'] ?? null) ? $baselineResult['post_ids'] : []
         );
@@ -1705,32 +1945,33 @@ final class InvalidationEngine
                 $adapter,
                 $resolver,
                 $triggerLanguage,
-                $postId,
-                $postType,
+                $post,
                 $reason,
                 $enabledConfiguredPostTypes
             );
             return;
         }
 
-        $builderProfile = (new BuilderDetector())->detectForPost($post);
-        $mappingContext = [
-            'trigger_post_id' => $postId,
-            'trigger_post_type' => $postType,
-            'reason' => $reason,
-            'groups' => $enabledConfiguredPostTypes,
-            'is_publicly_queryable' => $isPubliclyQueryable,
-            'builder_key' => $builderProfile->builderKey(),
-            'builder_confidence' => $builderProfile->confidence(),
-        ];
-        $mappingContext = array_merge(
-            $mappingContext,
-            ResolverContext::buildContext($resolver, $triggerLanguage, [
+        $mapping = [];
+        if (!$dateArchivesOnly) {
+            $builderProfile = (new BuilderDetector())->detectForPost($post);
+            $mappingContext = [
                 'trigger_post_id' => $postId,
                 'trigger_post_type' => $postType,
-            ])
-        );
-        $mapping = PostTargetMappingResolver::resolve($mappingContext);
+                'reason' => $reason,
+                'groups' => $enabledConfiguredPostTypes,
+                'is_publicly_queryable' => $isPubliclyQueryable,
+                'builder_key' => $builderProfile->builderKey(),
+                'builder_confidence' => $builderProfile->confidence(),
+            ];
+            $mapping = PostTargetMappingResolver::resolve(array_merge(
+                $mappingContext,
+                ResolverContext::buildContext($resolver, $triggerLanguage, [
+                    'trigger_post_id' => $postId,
+                    'trigger_post_type' => $postType,
+                ])
+            ));
+        }
         $postSelectorHasSelectors = !empty($mapping['has_selectors']);
         $postSelectorIntent = (string) ($mapping['intent'] ?? SelectorResolver::INTENT_TARGETED);
         $postSelectorGlobal = $postSelectorHasSelectors
@@ -1819,9 +2060,20 @@ final class InvalidationEngine
             && !empty($triggerPostTypeConfig['enabled'])
             && !empty($triggerPostTypeConfig['date_archives_enabled']);
         if ($dateArchiveExpansionEnabled) {
+            $currentDatePost = $currentPostExists ? $post : null;
+            if ($dateWrite !== null) {
+                $previousPost = clone $post;
+                $currentDatePost = clone $post;
+                foreach ($dateWrite['before'] as $field => $value) {
+                    $previousPost->$field = $value;
+                }
+                foreach ($dateWrite['after'] as $field => $value) {
+                    $currentDatePost->$field = $value;
+                }
+            }
             $dateArchiveUrls = DateArchiveResolver::resolveForLifecycle(
                 $previousPost,
-                $currentPostExists ? $post : null,
+                $currentDatePost,
                 [
                     'year' => $triggerPostTypeConfig['date_archive_year_enabled'] ?? true,
                     'month' => $triggerPostTypeConfig['date_archive_month_enabled'] ?? true,
@@ -1833,8 +2085,8 @@ final class InvalidationEngine
                 'reason' => $reason,
                 'previous_status' => $previousPost instanceof \WP_Post ? (string) $previousPost->post_status : '',
                 'previous_date' => $previousPost instanceof \WP_Post ? (string) $previousPost->post_date : '',
-                'current_status' => $currentPostExists ? (string) $post->post_status : '',
-                'current_date' => $currentPostExists ? (string) $post->post_date : '',
+                'current_status' => $currentDatePost->post_status ?? '',
+                'current_date' => $currentDatePost->post_date ?? '',
                 'url_count' => count($dateArchiveUrls),
             ]);
             $datePaginationDepth = $triggerPostTypeConfig['date_archive_pagination_depth'] ?? null;
@@ -1856,6 +2108,9 @@ final class InvalidationEngine
             }
         }
 
+        if ($dateArchivesOnly && $dateArchiveUrls === []) {
+            return;
+        }
         $normalArchiveUrls = array_values(array_diff($archiveUrls, $archivePaginationUrls));
         $normalArchiveUrls = array_merge($normalArchiveUrls, $dateArchiveUrls, $baselineTargetUrls);
         $archivePaginationUrls = TrustDecider::normalizeUrls(array_diff($archivePaginationUrls, $normalArchiveUrls));
@@ -2004,7 +2259,9 @@ final class InvalidationEngine
             return;
         }
 
-        self::$processedInRequest[$postId] = true;
+        if (!$dateArchivesOnly) {
+            self::$processedInRequest[$postId] = true;
+        }
 
         Debug::log('selector execution decision: decision=targeted_only');
 
@@ -2108,6 +2365,7 @@ final class InvalidationEngine
             return;
         }
         $fanoutLanguages = TrustDecider::normalizeStringList((array) ($result['fanout_languages'] ?? []));
+        $preserveResolvedPostIds = !empty($result['preserve_resolved_post_ids']);
         if (!empty($result['localized_pagination'])) {
             $archivePaginationUrls = TrustDecider::normalizeUrls((array) ($result['pagination_urls'] ?? []));
         }
@@ -2119,7 +2377,8 @@ final class InvalidationEngine
         $relationshipTrustedUrls = self::resolveTrustedRelationshipUrlsFromPostIds(
             $relationshipTrustedPostIds,
             $resolver,
-            $fanoutLanguages
+            $fanoutLanguages,
+            $preserveResolvedPostIds
         );
         $trustedSelectedPostIds = $selectedTargetPostIds;
 
@@ -2134,7 +2393,8 @@ final class InvalidationEngine
             TrustDecider::ORIGIN_SELECTED => TrustDecider::resolveTrustedUrlsForSelectedPostIds(
                 $trustedSelectedPostIds,
                 $resolver,
-                $fanoutLanguages
+                $fanoutLanguages,
+                $preserveResolvedPostIds
             ),
             TrustDecider::ORIGIN_DATE_ARCHIVES => FanoutPolicy::expandUrls(
                 $dateArchiveUrls,
@@ -2238,8 +2498,8 @@ final class InvalidationEngine
             }
         }
 
-        $triggerSelfUrl = ContentVisibility::resolvePreciseUrlForPost($post);
-        if ($triggerSelfUrl === '') {
+        $triggerSelfUrl = $dateArchivesOnly ? '' : ContentVisibility::resolvePreciseUrlForPost($post);
+        if (!$dateArchivesOnly && $triggerSelfUrl === '') {
             // Unpublish / trash / non-viewable transitions: the precise resolver rejects
             // the URL because the post is no longer publicly viewable. Fall back to the raw
             // permalink so the sync subset still carries the trigger's own URL for
@@ -3143,14 +3403,6 @@ final class InvalidationEngine
             return false;
         }
 
-        if (GlobalInvalidationExecutor::hasGlobalInvalidationRun()) {
-            Debug::log(sprintf(
-                'elementor_condition_resolution skipped_terminal_global_already_run: post_id=%d',
-                $postId
-            ));
-            return true;
-        }
-
         $adapter = AdapterManager::getActiveAdapter();
         if ($adapter === null) {
             return false;
@@ -3327,19 +3579,23 @@ final class InvalidationEngine
         string $triggerKind = 'post',
         array $extraContext = []
     ): void {
-        if (GlobalInvalidationExecutor::hasGlobalInvalidationRun()) {
-            Debug::log(sprintf(
-                '%s skipped_terminal_global_already_run: post_id=%d post_type=%s',
-                $reason,
-                (int) $post->ID,
-                sanitize_key((string) $post->post_type)
-            ));
-            return;
-        }
-
         $resolvedPostIds = ContentVisibility::normalizePostIds((array) ($result['post_ids'] ?? []));
         $hasReferences = (bool) ($result['has_references'] ?? !empty($resolvedPostIds));
         $uncertain = (bool) ($result['uncertain'] ?? false);
+        $exactTargets = [];
+        $exactResolver = null;
+        if ($reason === 'synced_pattern_change' && array_key_exists('exact_post_targets', $result)) {
+            $exactTargets = PurgeCoordinator::validateExactPatternTargets($result['exact_post_targets']);
+            if (!empty($exactTargets)) {
+                $languageResolver = LanguageResolverFactory::create();
+                $exactResolver = $languageResolver instanceof PatternRenderLanguageResolverInterface ? $languageResolver : null;
+            }
+            if ($exactTargets === null || ($exactTargets !== [] && $exactResolver === null)) {
+                $result['uncertain'] = $uncertain = true;
+                $result['uncertain_due_to_context'] = true;
+                $result['fallback_reason_hint'] = $exactTargets === null ? 'invalid_pattern_targets' : 'pattern_language_resolver_unavailable';
+            }
+        }
         $useFallback = self::resolveFallbackPreference($fallbackDefault, $post, $result);
 
         if ($uncertain) {
@@ -3363,14 +3619,21 @@ final class InvalidationEngine
 
         if (!empty($resolvedPostIds)) {
             self::logResolvedEntitySummary($post, $result, false, '');
-            self::invalidateResolvedReferences(
-                $post,
-                $resolvedPostIds,
-                $reason,
-                $triggerClass,
-                $triggerKind,
-                $extraContext
-            );
+            if ($exactTargets !== []) {
+                self::invalidateResolvedTargets(
+                    $post,
+                    $resolvedPostIds,
+                    [],
+                    $reason,
+                    $triggerClass,
+                    $triggerKind,
+                    $extraContext,
+                    $exactTargets,
+                    $exactResolver
+                );
+            } else {
+                self::invalidateResolvedReferences($post, $resolvedPostIds, $reason, $triggerClass, $triggerKind, $extraContext);
+            }
             return;
         }
 
@@ -3436,7 +3699,13 @@ final class InvalidationEngine
             !empty($result['uncertain']) ? 'yes' : 'no',
             $fallback ? 'yes' : 'no',
             sanitize_key($fallbackReason)
-        ));
+        ), $post->post_type === 'wp_block' ? [
+            'correlation_id' => EmissionHelper::getOrCreateRequestCorrelationId(),
+            'uncertain_context' => !empty($result['uncertain_due_to_context']),
+            'uncertain_scan_gap' => !empty($result['uncertain_due_to_scan_gap']),
+            'resolver_detail' => (string) ($result['fallback_reason_hint'] ?? ''),
+            'exact_targets' => count((array) ($result['exact_post_targets'] ?? [])),
+        ] : []);
     }
 
     /**
@@ -3449,6 +3718,8 @@ final class InvalidationEngine
      * @param string              $triggerClass Trigger class.
      * @param string              $triggerKind Trigger kind.
      * @param array<string,mixed> $extraContext Extra context payload.
+     * @param array<int,array{post_id:int,language:string,url:string}> $exactTargets Verified WPML pattern consumers.
+     * @param PatternRenderLanguageResolverInterface|null $exactResolver Resolver used for the verified consumers.
      * @return void
      */
     private static function invalidateResolvedTargets(
@@ -3458,7 +3729,9 @@ final class InvalidationEngine
         string $reason,
         string $triggerClass = 'post',
         string $triggerKind = 'post',
-        array $extraContext = []
+        array $extraContext = [],
+        array $exactTargets = [],
+        ?PatternRenderLanguageResolverInterface $exactResolver = null
     ): void {
         $adapter = AdapterManager::getActiveAdapter();
         if ($adapter === null) {
@@ -3473,12 +3746,12 @@ final class InvalidationEngine
 
         $postId = (int) $post->ID;
         $postType = sanitize_key((string) $post->post_type);
-        $resolver = LanguageResolverFactory::create();
+        $resolver = $exactResolver ?? LanguageResolverFactory::create();
         $triggerLanguage = $resolver ? $resolver->getTriggerLanguage($postId) : null;
         $trustedStructuralUrls = TrustDecider::trustedUrlsFromOriginUrls([
             TrustDecider::ORIGIN_STRUCTURAL_TARGETS => array_merge(
                 $resolvedUrls,
-                self::resolvePermalinksForPostIds($resolvedPostIds)
+                $exactTargets !== [] ? array_column($exactTargets, 'url') : self::resolvePermalinksForPostIds($resolvedPostIds)
             ),
         ]);
 
@@ -3502,7 +3775,7 @@ final class InvalidationEngine
                 'immediate_target_urls' => $resolvedUrls,
                 'immediate_trusted_urls' => $trustedStructuralUrls,
                 'correlation_id' => $correlationId,
-            ]);
+            ] + ($exactTargets === [] ? [] : ['exact_post_targets' => $exactTargets]));
             AsyncInvalidationQueue::schedule((int) ($asyncDecision['delay_seconds'] ?? Config::DEFAULT_ASYNC_DELAY_SECONDS));
             Debug::log('async_enqueue', [
                 'trigger_kind' => $queuedTriggerKind,
@@ -3518,25 +3791,27 @@ final class InvalidationEngine
             return;
         }
 
-        $result = PurgeCoordinator::prepareTargets(
-            $resolvedPostIds,
-            $resolvedUrls,
-            $adapter,
-            $resolver,
-            $triggerLanguage,
-            [
-                'trigger_class' => sanitize_key($triggerClass),
-                'trigger_kind' => sanitize_key($triggerKind),
-                'trigger_post_id' => $postId,
-                'trigger_post_type' => $postType,
-                'trigger_event' => $reason,
-                'reason' => $reason,
-                'intent' => 'GLOBAL_TARGETED',
-                'resolution' => 'GLOBAL_TARGETED',
-                'fallback' => false,
-                'fallback_reason' => '',
-            ]
-        );
+        $result = $exactResolver !== null
+            ? PurgeCoordinator::prepareExactPatternTargets($exactTargets, $adapter, $exactResolver)
+            : PurgeCoordinator::prepareTargets(
+                $resolvedPostIds,
+                $resolvedUrls,
+                $adapter,
+                $resolver,
+                $triggerLanguage,
+                [
+                    'trigger_class' => sanitize_key($triggerClass),
+                    'trigger_kind' => sanitize_key($triggerKind),
+                    'trigger_post_id' => $postId,
+                    'trigger_post_type' => $postType,
+                    'trigger_event' => $reason,
+                    'reason' => $reason,
+                    'intent' => 'GLOBAL_TARGETED',
+                    'resolution' => 'GLOBAL_TARGETED',
+                    'fallback' => false,
+                    'fallback_reason' => '',
+                ]
+            );
         $purgedUrls = ContentVisibility::normalizeUrls((array) ($result['candidate_emission_urls'] ?? $result['emitted_urls'] ?? []));
 
         if (empty($purgedUrls)) {
@@ -3582,6 +3857,9 @@ final class InvalidationEngine
             'origin' => !empty($resolvedUrls) ? 'structural_targets' : 'derived',
             'reason' => !empty($resolvedUrls) ? 'template_archive' : 'relationship_references',
         ]);
+        if ($exactTargets !== []) {
+            $context['exact_target_languages'] = $result['exact_target_languages'];
+        }
         $context['resolved_references'] = $resolvedPostIds;
 
         $context = array_merge(
@@ -3659,8 +3937,7 @@ final class InvalidationEngine
      * @param CacheAdapterInterface          $adapter Active adapter.
      * @param LanguageResolverInterface|null $resolver Language resolver.
      * @param string|null                    $triggerLanguage Trigger language.
-     * @param int                            $postId Trigger post ID.
-     * @param string                         $postType Trigger post type.
+     * @param \WP_Post                       $post Trigger post and lifecycle identity.
      * @param string                         $reason Trigger reason.
      * @param string[]                       $matchedPostTypes Matched configured post types.
      * @return void
@@ -3669,11 +3946,12 @@ final class InvalidationEngine
         CacheAdapterInterface $adapter,
         ?LanguageResolverInterface $resolver,
         ?string $triggerLanguage,
-        int $postId,
-        string $postType,
+        \WP_Post $post,
         string $reason,
         array $matchedPostTypes
     ): void {
+        $postId = (int) $post->ID;
+        $postType = sanitize_key((string) $post->post_type);
         $context = [
             'trigger_class' => 'post',
             'trigger_kind' => 'post',
@@ -3699,7 +3977,8 @@ final class InvalidationEngine
             $resolver,
             $triggerLanguage,
             $reason,
-            $context
+            $context,
+            operation: $post
         );
     }
 
@@ -3718,16 +3997,6 @@ final class InvalidationEngine
         string $triggerClass = 'post',
         array $extraContext = []
     ): void {
-        if (GlobalInvalidationExecutor::hasGlobalInvalidationRun()) {
-            Debug::log(sprintf(
-                '%s skipped_terminal_global_already_run: post_id=%d post_type=%s',
-                $reason,
-                (int) $post->ID,
-                sanitize_key((string) $post->post_type)
-            ));
-            return;
-        }
-
         $adapter = AdapterManager::getActiveAdapter();
         if ($adapter === null) {
             Debug::log(sprintf(
@@ -3771,7 +4040,8 @@ final class InvalidationEngine
             $resolver,
             $triggerLanguage,
             $reason,
-            $context
+            $context,
+            operation: $post
         );
     }
 
@@ -3815,16 +4085,21 @@ final class InvalidationEngine
      * @param int[]                           $postIds Relationship-derived host post IDs.
      * @param LanguageResolverInterface|null  $resolver Active multilingual resolver.
      * @param string[]                        $fanoutLanguages Effective fanout languages.
+     * @param bool                            $preserveResolvedPostIds Resolve each host in its own language.
      * @return string[]
      */
     private static function resolveTrustedRelationshipUrlsFromPostIds(
         array $postIds,
         ?LanguageResolverInterface $resolver,
-        array $fanoutLanguages
+        array $fanoutLanguages,
+        bool $preserveResolvedPostIds
     ): array {
         $postIds = TrustDecider::normalizePostIds($postIds);
         if ($postIds === []) {
             return [];
+        }
+        if ($preserveResolvedPostIds) {
+            return self::preparePostTargets($postIds, $resolver, [], true)['post_urls'];
         }
 
         $urls = [];

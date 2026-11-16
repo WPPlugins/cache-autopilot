@@ -79,11 +79,11 @@ final class CachePluginSetup
                 <input type="hidden" name="adapter" value="<?php echo esc_attr($recommendation['key']); ?>">
                 <?php wp_nonce_field(self::dismissNonceAction($recommendation['key'])); ?>
                 <p class="ekesto-cache-autopilot-notice__actions">
-                    <a class="button button-secondary" href="<?php echo esc_url($recommendation['url']); ?>" target="_blank" rel="noopener noreferrer"><?php echo esc_html(sprintf(
+                    <a class="button button-secondary ekesto-cache-autopilot-notice__external-link" href="<?php echo esc_url($recommendation['url']); ?>" target="_blank" rel="noopener noreferrer"><?php echo esc_html(sprintf(
                         /* translators: %s: Cache plugin name. */
                         __('Review %s recommendations', 'cache-autopilot'),
                         $label
-                    )); ?><span class="screen-reader-text"> <?php esc_html_e('(opens in a new tab)', 'cache-autopilot'); ?></span><small class="wp-exclude-emoji" aria-hidden="true">&#8239;&nbsp;↗</small></a>
+                    )); ?><span class="screen-reader-text"> <?php esc_html_e('(opens in a new tab)', 'cache-autopilot'); ?></span><small class="wp-exclude-emoji" aria-hidden="true">↗</small></a>
                     <button type="submit" class="button-link"><?php esc_html_e('Dismiss', 'cache-autopilot'); ?></button>
                 </p>
             </form>

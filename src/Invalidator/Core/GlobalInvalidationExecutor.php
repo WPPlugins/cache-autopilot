@@ -24,8 +24,14 @@ final class GlobalInvalidationExecutor
      */
     private static bool $globalInvalidationRun = false;
 
+    /** @var array<string,object|true> Active chain identities, retained to prevent object ID reuse. */
+    private static array $fullOperations = [];
+
+    /** @var array<string,\Closure():array<string,mixed>> Independent full work raised during delivery. */
+    private static array $deferredFullOperations = [];
+
     /**
-     * Check whether GLOBAL_INVALIDATION has already executed in this request.
+     * Report a historical full purge signal. This does not establish coverage for other work.
      *
      * @return bool
      */
@@ -45,6 +51,16 @@ final class GlobalInvalidationExecutor
     }
 
     /**
+     * Check whether a full purge is being delivered or emitted.
+     *
+     * @return bool
+     */
+    public static function isFullInvalidationActive(): bool
+    {
+        return self::$fullOperations !== [];
+    }
+
+    /**
      * Reset request-local state. Intended for deterministic runtime tests only.
      *
      * @return void
@@ -52,6 +68,8 @@ final class GlobalInvalidationExecutor
     public static function resetRequestStateForTests(): void
     {
         self::$globalInvalidationRun = false;
+        self::$fullOperations = [];
+        self::$deferredFullOperations = [];
     }
 
     /**
@@ -62,7 +80,8 @@ final class GlobalInvalidationExecutor
      * @param string|null                    $triggerLanguage Trigger language code.
      * @param string                         $reason Invalidation reason.
      * @param array<string,mixed>            $context Trigger context payload.
-     * @param bool                          $requirePurge Whether a failed purge must prevent emission.
+     * @param bool                          $requirePurge Require a delivery receipt for an async LiteSpeed drain.
+     * @param object|null                   $operation Known lifecycle identity, never included in an emission.
      * @return array<string,mixed>
      */
     public static function executeGlobalInvalidation(
@@ -71,7 +90,8 @@ final class GlobalInvalidationExecutor
         ?string $triggerLanguage,
         string $reason,
         array $context = [],
-        bool $requirePurge = false
+        bool $requirePurge = false,
+        ?object $operation = null
     ): array {
         $reason = sanitize_key($reason);
         if ($reason === '') {
@@ -92,9 +112,25 @@ final class GlobalInvalidationExecutor
             $fallbackReason
         );
 
-        if (self::hasGlobalInvalidationRun()) {
+        // A save's WP_Post instance identifies the operation, including nested saves of the same post.
+        // Without that identity, match the trigger only within the active chain to block callback echoes.
+        $key = $operation !== null ? 'operation:' . spl_object_id($operation) : 'trigger:' . serialize([
+            $adapter->getKey(),
+            $reason,
+            $baseContext['trigger_class'],
+            $baseContext['trigger_kind'],
+            $baseContext['trigger_event'],
+            $baseContext['trigger_post_id'],
+            $baseContext['global_trigger_hook'] ?? '',
+            $baseContext['trigger_option'] ?? '',
+            $baseContext['taxonomy'] ?? '',
+            $baseContext['term_id'] ?? 0,
+            $baseContext['form_adapter'] ?? '',
+            $baseContext['form_id'] ?? '',
+        ]);
+        if (isset(self::$fullOperations[$key])) {
             $skipOutcome = self::buildOutcomePayload(
-                'skipped_terminal_global_already_run',
+                'skipped_reentrant_full_invalidation',
                 $adapter,
                 $baseContext,
                 [],
@@ -106,13 +142,78 @@ final class GlobalInvalidationExecutor
             return $skipOutcome;
         }
 
-        $httpDeliveryRequired = LiteSpeedHttpPurgeDelivery::requiresHttpDelivery($adapter);
-        $fullPurgeExecuted = $httpDeliveryRequired
-            ? LiteSpeedHttpPurgeDelivery::deliverFullPurge()
-            : $adapter->purgeAll();
-        self::markGlobalInvalidationRun();
+        $defer = self::isFullInvalidationActive();
+        self::$fullOperations[$key] = $operation ?? true;
+        if ($defer) {
+            self::$deferredFullOperations[$key] = static function () use (
+                $adapter, $resolver, $triggerLanguage, $reason, $baseContext, $requirePurge
+            ): array {
+                return self::deliverFullInvalidation($adapter, $resolver, $triggerLanguage, $reason, $baseContext, $requirePurge);
+            };
+            return self::buildOutcomePayload('full_invalidation_deferred', $adapter, $baseContext, [], [], [], false);
+        }
 
-        if (($httpDeliveryRequired || $requirePurge) && !$fullPurgeExecuted) {
+        try {
+            return self::deliverFullInvalidation($adapter, $resolver, $triggerLanguage, $reason, $baseContext, $requirePurge);
+        } finally {
+            try {
+                self::completeDeferredFullInvalidations();
+            } finally {
+                self::$fullOperations = [];
+            }
+        }
+    }
+
+    /**
+     * Finish independent full purges after the ongoing adapter call and bridge have unwound.
+     *
+     * @return void
+     */
+    private static function completeDeferredFullInvalidations(): void
+    {
+        while (self::$deferredFullOperations !== []) {
+            $key = array_key_first(self::$deferredFullOperations);
+            $run = self::$deferredFullOperations[$key];
+            unset(self::$deferredFullOperations[$key]);
+            try {
+                $run();
+            } catch (\Throwable $error) {
+                Debug::warn('Deferred full invalidation failed', ['exception' => $error->getMessage()]);
+            }
+        }
+    }
+
+    /**
+     * Deliver a protected full purge and emit its invalidation.
+     *
+     * @param CacheAdapterInterface          $adapter Active adapter.
+     * @param LanguageResolverInterface|null $resolver Language resolver.
+     * @param string|null                    $triggerLanguage Trigger language.
+     * @param string                         $reason Invalidation reason.
+     * @param array<string,mixed>            $baseContext Normalized context.
+     * @param bool                           $requirePurge Whether confirmation is required.
+     * @return array<string,mixed>
+     */
+    private static function deliverFullInvalidation(
+        CacheAdapterInterface $adapter,
+        ?LanguageResolverInterface $resolver,
+        ?string $triggerLanguage,
+        string $reason,
+        array $baseContext,
+        bool $requirePurge
+    ): array {
+        // A manually invoked queue drain needs the same LiteSpeed receipt as a cron drain.
+        $httpDeliveryRequired = LiteSpeedHttpPurgeDelivery::requiresHttpDelivery($adapter, $requirePurge && !empty($baseContext['async']));
+        try {
+            $fullPurgeExecuted = $httpDeliveryRequired
+                ? LiteSpeedHttpPurgeDelivery::deliverFullPurge()
+                : $adapter->purgeAll();
+        } catch (\Throwable $error) {
+            Debug::log('Full purge delivery threw', ['reason' => $reason, 'exception' => $error->getMessage()]);
+            $fullPurgeExecuted = false;
+        }
+
+        if (!$fullPurgeExecuted) {
             $failureOutcome = self::buildOutcomePayload(
                 $httpDeliveryRequired ? 'litespeed_http_delivery_failed' : 'full_purge_failed',
                 $adapter,
@@ -125,6 +226,7 @@ final class GlobalInvalidationExecutor
             self::logOutcome($failureOutcome);
             return $failureOutcome;
         }
+        self::markGlobalInvalidationRun();
 
         $allIds = self::getAllPublishedPublicContentIds();
         $archiveUrls = self::resolveGlobalArchiveUrls();
@@ -213,20 +315,6 @@ final class GlobalInvalidationExecutor
             $fallback,
             $fallbackReason
         );
-
-        if (self::hasGlobalInvalidationRun()) {
-            $skipOutcome = self::buildOutcomePayload(
-                'skipped_terminal_global_already_run',
-                $adapter,
-                $baseContext,
-                [],
-                [],
-                [],
-                false
-            );
-            self::logOutcome($skipOutcome);
-            return $skipOutcome;
-        }
 
         $postIds = self::normalizePostIds($postIds);
         $urls = self::normalizeUrls($urls);
@@ -329,20 +417,6 @@ final class GlobalInvalidationExecutor
             ''
         );
 
-        if (self::hasGlobalInvalidationRun()) {
-            $skipOutcome = self::buildOutcomePayload(
-                'skipped_terminal_global_already_run',
-                $adapter,
-                $baseContext,
-                [],
-                [],
-                [],
-                false
-            );
-            self::logOutcome($skipOutcome);
-            return $skipOutcome;
-        }
-
         try {
             $normalizedResolverResult = self::normalizeResolverResult($resolverResult);
         } catch (\Throwable $throwable) {
@@ -418,7 +492,9 @@ final class GlobalInvalidationExecutor
                     'resolver_uncertain'
                 )
             );
-            $escalated['outcome'] = 'global_escalated';
+            if ($escalated['outcome'] === 'global_invalidated') {
+                $escalated['outcome'] = 'global_escalated';
+            }
             self::logOutcome($escalated);
 
             return $escalated;
@@ -471,7 +547,9 @@ final class GlobalInvalidationExecutor
                     'resolver_empty'
                 )
             );
-            $escalated['outcome'] = 'global_escalated';
+            if ($escalated['outcome'] === 'global_invalidated') {
+                $escalated['outcome'] = 'global_escalated';
+            }
             self::logOutcome($escalated);
 
             return $escalated;
@@ -532,7 +610,9 @@ final class GlobalInvalidationExecutor
                     'resolver_failure'
                 )
             );
-            $escalated['outcome'] = 'global_escalated';
+            if ($escalated['outcome'] === 'global_invalidated') {
+                $escalated['outcome'] = 'global_escalated';
+            }
             self::logOutcome($escalated);
 
             return $escalated;

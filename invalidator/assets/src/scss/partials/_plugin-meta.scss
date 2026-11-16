@@ -20,12 +20,22 @@
     &__link {
         display: flex;
         align-items: center;
-        gap: 0.25em;
+
         > a {
             text-decoration: none;
             color: $color-text-secondary;
             display: inline-flex;
             align-items: center;
+            gap: 0.25em;
+
+            > small {
+                color: $gray-300;
+            }
+
+            &:is(:hover, :focus-visible) > small {
+                color: inherit;
+            }
+
             &:hover,
             &:focus {
                 text-decoration: underline;

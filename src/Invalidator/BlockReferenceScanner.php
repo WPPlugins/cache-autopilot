@@ -23,9 +23,10 @@ final class BlockReferenceScanner
      *
      * @param string[] $postTypes Post types to scan.
      * @param string[] $needles LIKE needles with `%` wildcards.
+     * @param bool $checkQueryError Report SQL errors even when the client returns an empty array.
      * @return array{post_ids:int[],scan_gap:bool}
      */
-    public static function findCandidatePostIdsByContentNeedles(array $postTypes, array $needles): array
+    public static function findCandidatePostIdsByContentNeedles(array $postTypes, array $needles, bool $checkQueryError = false): array
     {
         global $wpdb;
 
@@ -55,7 +56,7 @@ final class BlockReferenceScanner
         );
         // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
-        if (!is_array($results)) {
+        if (!is_array($results) || ($checkQueryError && $wpdb->last_error !== '')) {
             return [
                 'post_ids' => [],
                 'scan_gap' => true,
@@ -178,9 +179,10 @@ final class BlockReferenceScanner
      *
      * @param \WP_Post $entity Changed entity being resolved.
      * @param string[] $scanPostTypes Resolver-owned scan post types.
+     * @param bool $checkQueryError Report SQL errors that return an empty array.
      * @return array{post_ids:int[],storage_locations_by_post_id:array<int,array<int,array{type:string,key?:string,value?:string}>>,scan_gap:bool}
      */
-    public static function collectBuilderContainerIds(\WP_Post $entity, array $scanPostTypes): array
+    public static function collectBuilderContainerIds(\WP_Post $entity, array $scanPostTypes, bool $checkQueryError = false): array
     {
         $registry = new BuildersRegistry();
         $scanPostTypes = ContentVisibility::normalizePostTypes($scanPostTypes);
@@ -228,7 +230,8 @@ final class BlockReferenceScanner
 
                 $candidateQuery = self::findCandidatePostIdsByBuilderSelectors(
                     $effectivePostTypes,
-                    $hint->containerSelectors()
+                    $hint->containerSelectors(),
+                    $checkQueryError
                 );
                 $scanGap = $scanGap || (bool) ($candidateQuery['scan_gap'] ?? false);
 
@@ -396,9 +399,10 @@ final class BlockReferenceScanner
      *
      * @param string[] $postTypes Effective resolver-owned post types.
      * @param array<int,array{type:string,key?:string,value?:string}> $selectors Declared selectors.
+     * @param bool $checkQueryError Report SQL errors that return an empty array.
      * @return array{post_ids:int[],scan_gap:bool}
      */
-    private static function findCandidatePostIdsByBuilderSelectors(array $postTypes, array $selectors): array
+    private static function findCandidatePostIdsByBuilderSelectors(array $postTypes, array $selectors, bool $checkQueryError): array
     {
         $postTypes = ContentVisibility::normalizePostTypes($postTypes);
         if (empty($postTypes) || empty($selectors)) {
@@ -432,13 +436,13 @@ final class BlockReferenceScanner
         }
 
         if (!empty($metaKeys)) {
-            $metaQuery = self::findCandidatePostIdsByMetaKeys($postTypes, $metaKeys);
+            $metaQuery = self::findCandidatePostIdsByMetaKeys($postTypes, $metaKeys, $checkQueryError);
             $postIds = array_merge($postIds, $metaQuery['post_ids']);
             $scanGap = $scanGap || (bool) ($metaQuery['scan_gap'] ?? false);
         }
 
         if (!empty($contentNeedles)) {
-            $contentQuery = self::findCandidatePostIdsByContentNeedles($postTypes, $contentNeedles);
+            $contentQuery = self::findCandidatePostIdsByContentNeedles($postTypes, $contentNeedles, $checkQueryError);
             $postIds = array_merge($postIds, $contentQuery['post_ids']);
             $scanGap = $scanGap || (bool) ($contentQuery['scan_gap'] ?? false);
         }
@@ -454,9 +458,10 @@ final class BlockReferenceScanner
      *
      * @param string[] $postTypes Post types to scan.
      * @param string[] $metaKeys Meta keys that select candidate containers.
+     * @param bool $checkQueryError Report SQL errors that return an empty array.
      * @return array{post_ids:int[],scan_gap:bool}
      */
-    private static function findCandidatePostIdsByMetaKeys(array $postTypes, array $metaKeys): array
+    private static function findCandidatePostIdsByMetaKeys(array $postTypes, array $metaKeys, bool $checkQueryError): array
     {
         global $wpdb;
 
@@ -486,7 +491,7 @@ final class BlockReferenceScanner
         );
         // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
-        if (!is_array($results)) {
+        if (!is_array($results) || ($checkQueryError && $wpdb->last_error !== '')) {
             return [
                 'post_ids' => [],
                 'scan_gap' => true,

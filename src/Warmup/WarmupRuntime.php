@@ -5,6 +5,7 @@ namespace Ekesto\CacheWarmup;
 
 use Ekesto\CacheWarmup\ImmediateKick;
 use Ekesto\CacheWarmup\Settings\Actions\AdminBarAction;
+use Ekesto\CacheWarmup\Settings\Actions\LogExportAction;
 use Ekesto\CacheWarmup\Settings\Actions\RunNowAction;
 use Ekesto\CacheWarmup\Settings\Actions\SitemapRefreshAction;
 use Ekesto\CacheWarmup\Settings\AdminBarMenu;
@@ -126,6 +127,9 @@ final class WarmupRuntime
         add_filter('removable_query_args', [AdminPage::class, 'addRemovableNoticeQueryArgs']);
         add_action('admin_post_ekesto_cache_warmup_run_now', [RunNowAction::class, 'handleAdminPost']);
         add_action('admin_post_' . SitemapRefreshAction::ACTION, [SitemapRefreshAction::class, 'handleAdminPost']);
+        if (class_exists(LogExportAction::class)) {
+            add_action('admin_post_' . LogExportAction::ACTION, [LogExportAction::class, 'handleAdminPost']);
+        }
         add_action('admin_init', [Repository::class, 'registerOption']);
 
         $filter = 'plugin_action_links_' . plugin_basename(EKESTO_CA_PLUGIN_FILE);

@@ -33,11 +33,7 @@ final class PresentationInvalidationListener
      */
     private static bool $loggedGlobalRegistry = false;
 
-    /**
-     * Request-local dedupe map for direct global trigger execution.
-     *
-     * @var array<string,bool>
-     */
+    /** @var array<string,int> Last claimed action invocation per extension hook and reason. */
     private static array $globalTriggerDedupe = [];
 
     /**
@@ -195,14 +191,6 @@ final class PresentationInvalidationListener
             return;
         }
 
-        if (GlobalInvalidationExecutor::hasGlobalInvalidationRun()) {
-            Debug::log('option_trigger_skipped_terminal_global_already_run', [
-                'option_key' => $optionKey,
-                'reason' => $reason,
-            ]);
-            return;
-        }
-
         $adapter = AdapterManager::getActiveAdapter();
         if ($adapter === null) {
             Debug::log('option_trigger_skipped_no_adapter', [
@@ -272,7 +260,8 @@ final class PresentationInvalidationListener
                 $resolver,
                 null,
                 $reason,
-                $context
+                $context,
+                operation: new \stdClass()
             );
             return;
         }
@@ -465,14 +454,6 @@ final class PresentationInvalidationListener
             return;
         }
 
-        if (GlobalInvalidationExecutor::hasGlobalInvalidationRun()) {
-            Debug::log('global_trigger_skipped_terminal_global_already_run', [
-                'hook_name' => $hook,
-                'reason' => $reason,
-            ]);
-            return;
-        }
-
         $adapter = AdapterManager::getActiveAdapter();
         if ($adapter === null) {
             Debug::log('global_trigger_skipped_no_adapter', [
@@ -482,15 +463,13 @@ final class PresentationInvalidationListener
             return;
         }
 
-        $dedupeKey = 'global:' . $hook . ':' . $reason;
-        if (isset(self::$globalTriggerDedupe[$dedupeKey])) {
-            Debug::log('global_trigger_dedupe_skipped', [
-                'hook_name' => $hook,
-                'reason' => $reason,
-            ]);
+        $dedupeKey = $hook . ':' . $reason;
+        $notification = did_action($hook);
+        if ((self::$globalTriggerDedupe[$dedupeKey] ?? null) === $notification) {
+            Debug::log('global_trigger_dedupe_skipped', ['hook_name' => $hook, 'reason' => $reason]);
             return;
         }
-        self::$globalTriggerDedupe[$dedupeKey] = true;
+        self::$globalTriggerDedupe[$dedupeKey] = $notification;
 
         $context = self::buildPresentationContext($reason, [
             'trigger_kind' => 'presentation_global_trigger',
@@ -511,7 +490,8 @@ final class PresentationInvalidationListener
             $resolver,
             null,
             $reason,
-            $context
+            $context,
+            operation: $notification > 0 && current_filter() === $hook ? new \stdClass() : null
         );
     }
 
@@ -526,14 +506,6 @@ final class PresentationInvalidationListener
     public static function handleWidgetsOptionUpdate($oldValue, $value, string $optionName): void
     {
         if (!InvalidatorRuntime::settingsRepository()->isInvalidationEnabled()) {
-            return;
-        }
-
-        if (GlobalInvalidationExecutor::hasGlobalInvalidationRun()) {
-            Debug::log(sprintf(
-                'widgets_change skipped_terminal_global_already_run: option=%s',
-                $optionName
-            ));
             return;
         }
 
@@ -599,14 +571,6 @@ final class PresentationInvalidationListener
             Debug::log('widget_content_change skipped', [
                 'option' => $optionName,
                 'skip_reason' => 'trigger_disabled',
-            ]);
-            return;
-        }
-
-        if (GlobalInvalidationExecutor::hasGlobalInvalidationRun()) {
-            Debug::log('widget_content_change skipped', [
-                'option' => $optionName,
-                'skip_reason' => 'terminal_global_already_run',
             ]);
             return;
         }
@@ -742,14 +706,6 @@ final class PresentationInvalidationListener
         $adapter = AdapterManager::getActiveAdapter();
         if ($adapter === null) {
             Debug::log($reason . ' skipped: no active adapter');
-            return;
-        }
-
-        if (GlobalInvalidationExecutor::hasGlobalInvalidationRun()) {
-            Debug::log(sprintf(
-                '%s skipped_terminal_global_already_run',
-                $reason
-            ));
             return;
         }
 
@@ -1262,7 +1218,8 @@ final class PresentationInvalidationListener
     {
         $changedSidebars = self::normalizeSidebarIds($changedSidebars);
 
-        return 'widget_sidebar_execution:' . implode('|', $changedSidebars);
+        $hook = current_filter();
+        return 'widget_sidebar_execution:' . $hook . ':' . did_action($hook) . ':' . implode('|', $changedSidebars);
     }
 
     /**
@@ -1703,6 +1660,7 @@ final class PresentationInvalidationListener
     ): string {
         $signature = [
             'option' => $optionKey,
+            'notification' => did_action('update_option_' . $optionKey),
             'reason' => $reason,
             'selectors' => $selectorsSignature,
             'language' => $triggerLanguage,

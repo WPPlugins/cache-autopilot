@@ -968,7 +968,7 @@ final class Runner
             }
 
             Logger::transitionRunningToPending($runId);
-            self::scheduleNextRun(60);
+            self::scheduleNextRun($runMode === 'full' ? 30 : 60);
 
             $batchSummary = self::summarizeBatchWarmDetails($details);
 

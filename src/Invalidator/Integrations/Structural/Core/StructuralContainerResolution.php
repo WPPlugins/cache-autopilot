@@ -43,6 +43,7 @@ final class StructuralContainerResolution
      * @param bool                           $uncertainDueToScanGap Whether scan coverage is incomplete.
      * @param string[]                       $directTargetUrls Direct precise URL targets.
      * @param string                         $fallbackReasonHint Diagnostic fallback reason hint.
+     * @param array<int,array{post_id:int,language:string,url:string}> $exactPostTargets Verified localized post targets.
      */
     public function __construct(
         array $directTargetIds,
@@ -51,7 +52,8 @@ final class StructuralContainerResolution
         bool $uncertainDueToContext,
         bool $uncertainDueToScanGap,
         array $directTargetUrls = [],
-        string $fallbackReasonHint = ''
+        string $fallbackReasonHint = '',
+        private array $exactPostTargets = []
     ) {
         $this->directTargetIds = ContentVisibility::normalizePostIds($directTargetIds);
         $this->structuralReferences = self::normalizeStructuralReferences($structuralReferences);
@@ -73,6 +75,16 @@ final class StructuralContainerResolution
     public function directTargetIds(): array
     {
         return $this->directTargetIds;
+    }
+
+    /**
+     * Return verified localized post targets.
+     *
+     * @return array<int,array{post_id:int,language:string,url:string}>
+     */
+    public function exactPostTargets(): array
+    {
+        return $this->exactPostTargets;
     }
 
     /**

@@ -1,6 +1,7 @@
 import { useState } from "@wordpress/element";
 import { __ } from "@wordpress/i18n";
-import { ExternalLink, Button, Notice } from "@wordpress/components";
+import { Button, Notice } from "@wordpress/components";
+import ServerCronNotice from "@cache-autopilot/server-cron-notice";
 import apiFetch from "@wordpress/api-fetch";
 import ServerTimeClock from "./ServerTimeClock";
 
@@ -105,19 +106,7 @@ export default function CronDiagnostics() {
                     </div>
 
                     {diagnostics.disable_wp_cron && (
-                        <Notice
-                            status='warning'
-                            isDismissible={false}
-                            className='mt-md mb-md'
-                        >
-                            {__(
-                                "WP-Cron is disabled. Cache warmup requires a server cron.",
-                                "cache-autopilot",
-                            )}{" "}
-                            <ExternalLink href='https://wpcacheautopilot.com/docs/troubleshooting/#setting-up-a-server-side-cron-job'>
-                                {__("Learn more", "cache-autopilot")}
-                            </ExternalLink>
-                        </Notice>
+                        <ServerCronNotice className='mt-md mb-md' />
                     )}
 
                     {!diagnostics.disable_wp_cron &&

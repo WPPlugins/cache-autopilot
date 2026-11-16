@@ -142,13 +142,15 @@ final class LiteSpeedHttpPurgeDelivery
      * Determine whether this adapter must purge through a real HTTP response.
      *
      * @param CacheAdapterInterface $adapter Active cache adapter.
+     * @param bool                  $requireReceipt Caller must obtain a confirmed receipt.
      * @return bool
      */
-    public static function requiresHttpDelivery(CacheAdapterInterface $adapter): bool
+    public static function requiresHttpDelivery(CacheAdapterInterface $adapter, bool $requireReceipt = false): bool
     {
         return !self::$handlingRequest
             && $adapter instanceof LiteSpeedCacheAdapter
-            && self::isUnsafeExecutionContext();
+            && ($requireReceipt || self::isUnsafeExecutionContext()
+                || \Ekesto\CacheAutopilot\HttpResponseLifecycle::isFinished());
     }
 
     /**
@@ -388,10 +390,11 @@ final class LiteSpeedHttpPurgeDelivery
      */
     public static function submitPrepared(array $plan, array $emission): bool
     {
-        if (\Ekesto\CacheInvalidator\Core\GlobalInvalidationExecutor::hasGlobalInvalidationRun() || self::isUpgradeRequest()) {
+        if (self::isUpgradeRequest()) {
             return false;
         }
-        $background = self::isUnsafeExecutionContext();
+        // Work raised by a post-response listener has already crossed the origin boundary.
+        $background = self::isUnsafeExecutionContext() || \Ekesto\CacheAutopilot\HttpResponseLifecycle::isFinished();
         try {
             $job = LiteSpeedPurgeJobStore::create($plan, $emission, $background);
         } catch (\Throwable $error) {
@@ -460,7 +463,8 @@ final class LiteSpeedHttpPurgeDelivery
         if (self::$originJobs === []) {
             return;
         }
-        $cancel = self::isUpgradeRequest() || \Ekesto\CacheInvalidator\Core\GlobalInvalidationExecutor::hasGlobalInvalidationRun();
+        // A full purge elsewhere in the request cannot establish coverage of these plans.
+        $cancel = self::isUpgradeRequest();
         $finished = !$cancel && \Ekesto\CacheAutopilot\HttpResponseLifecycle::finish();
         $jobs = self::$originJobs;
         self::$originJobs = [];

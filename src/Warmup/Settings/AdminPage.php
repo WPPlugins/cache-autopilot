@@ -399,10 +399,10 @@ final class AdminPage
             . esc_html__('Full warmups may fall back to published pages, but sitemap-based coverage and targeted URL checks are unavailable.', 'cache-autopilot')
             . '</p><div class="ekesto-cache-autopilot-notice__actions"><a href="' . esc_url($settingsUrl) . '" class="button button-secondary">'
             . esc_html__('Add sitemap URL(s)', 'cache-autopilot')
-            . '</a><span><a href="' . esc_url($docsUrl) . '" target="_blank" rel="noopener noreferrer">'
+            . '</a><span><a class="ekesto-cache-autopilot-notice__external-link" href="' . esc_url($docsUrl) . '" target="_blank" rel="noopener noreferrer">'
             . esc_html__('What this means', 'cache-autopilot')
             . '<span class="screen-reader-text"> ' . esc_html__('(opens in a new tab)', 'cache-autopilot') . '</span>'
-            . '<small class="wp-exclude-emoji" aria-hidden="true">&#8239;&nbsp;↗</small></a></span></div>';
+            . '<small class="wp-exclude-emoji" aria-hidden="true">↗</small></a></span></div>';
 
         echo '</div>';
     }
@@ -503,10 +503,10 @@ final class AdminPage
 
         echo '<a href="' . esc_url($settingsUrl) . '" class="button button-secondary">'
             . esc_html__('Review sitemap settings', 'cache-autopilot')
-            . '</a><span><a href="' . esc_url($docsUrl) . '" target="_blank" rel="noopener noreferrer">'
+            . '</a><span><a class="ekesto-cache-autopilot-notice__external-link" href="' . esc_url($docsUrl) . '" target="_blank" rel="noopener noreferrer">'
             . esc_html__('What this means', 'cache-autopilot')
             . '<span class="screen-reader-text"> ' . esc_html__('(opens in a new tab)', 'cache-autopilot') . '</span>'
-            . '<small class="wp-exclude-emoji" aria-hidden="true">&#8239;&nbsp;↗</small></a></span></div>';
+            . '<small class="wp-exclude-emoji" aria-hidden="true">↗</small></a></span></div>';
 
         echo '</div>';
     }

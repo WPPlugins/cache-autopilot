@@ -75,16 +75,21 @@ final class TrustDecider
      * @param array<int,mixed>              $postIds Selected target post IDs.
      * @param LanguageResolverInterface|null $resolver Active multilingual resolver.
      * @param array<int,mixed>              $fanoutLanguages Effective fanout languages.
+     * @param bool                          $preserveResolvedPostIds Resolve each selected ID in its own language.
      * @return array<int,string>
      */
     public static function resolveTrustedUrlsForSelectedPostIds(
         array $postIds,
         ?LanguageResolverInterface $resolver,
-        array $fanoutLanguages = []
+        array $fanoutLanguages = [],
+        bool $preserveResolvedPostIds = false
     ): array {
         $postIds = self::normalizePostIds($postIds);
         if ($postIds === []) {
             return [];
+        }
+        if ($preserveResolvedPostIds) {
+            return InvalidationEngine::preparePostTargets($postIds, $resolver, [], true)['post_urls'];
         }
 
         $urls = [];
