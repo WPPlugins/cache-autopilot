@@ -102,7 +102,10 @@ final class LiteSpeedNativeFullPurge
     {
         if (isset(self::FIELDS[$option]) && !LiteSpeedPurgeResponseGuard::isActive() && $value !== '-1') {
             if (self::isFullInstruction($value, self::FIELDS[$option])) {
-                if (headers_sent() && (self::$owned !== null || !self::hasFullHeader(headers_list()))
+                // LiteSpeed CLI cron queues the primary purge field even while headers_sent() is false.
+                $needsCarrier = headers_sent()
+                    || ($option === 'litespeed.purge.queue' && defined('LITESPEED_CLI') && wp_doing_cron());
+                if ($needsCarrier && (self::$owned !== null || !self::hasFullHeader(headers_list()))
                     && !AdapterSignalGuard::isSuppressed() && self::isNativeGlobalWrite($option)
                     && self::hasSupportedNativeQueues() && self::takeOwnership($option, $value)) {
                     return $oldValue;
