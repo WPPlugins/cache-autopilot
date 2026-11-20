@@ -81,13 +81,66 @@ final class LiteSpeedNativeFullPurge
     {
         global $wpdb;
         foreach (self::FIELDS as $option => $field) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The origin can have a stale option cache after the carrier response.
-            $value = $wpdb->get_var($wpdb->prepare("SELECT option_value FROM `{$wpdb->options}` WHERE option_name = %s LIMIT 1", $option));
+            $value = self::readQueueSlot($option);
             if ($wpdb->last_error !== '' || self::isFullInstruction($value, $field)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Read a native queue slot without using a potentially stale option cache.
+     *
+     * @param string $option Native option name.
+     * @return mixed Committed value. The caller checks wpdb for errors.
+     */
+    private static function readQueueSlot(string $option)
+    {
+        global $wpdb;
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The CLI origin may have a stale option cache after the carrier response.
+        return $wpdb->get_var($wpdb->prepare("SELECT option_value FROM `{$wpdb->options}` WHERE option_name = %s LIMIT 1", $option));
+    }
+
+    /**
+     * Determine whether earlier work exists before the CLI command starts.
+     *
+     * @return bool Whether the command can capture its own intent and fields.
+     */
+    public static function canObserveCliCommand(): bool
+    {
+        return self::$context === null && self::$queued === [] && self::$owned === null && !self::$ambiguousQueueWrite;
+    }
+
+    /**
+     * Capture only unambiguous full fields published by the command.
+     *
+     * @return array<string,string> Expected fields, or an empty array when unconfirmed.
+     */
+    public static function cliCarrierFields(): array
+    {
+        return self::$context !== null && self::$owned === null && !self::$ambiguousQueueWrite
+            && self::validOwnedFields(self::$queued) && self::cliQueueMatches(self::$queued) ? self::$queued : [];
+    }
+
+    /**
+     * Check that both committed slots contain just the expected fields.
+     *
+     * @param array<string,string> $expected Expected fields, with missing slots required to be clear.
+     * @return bool Whether the queue matches.
+     */
+    public static function cliQueueMatches(array $expected = []): bool
+    {
+        global $wpdb;
+        foreach (array_keys(self::FIELDS) as $option) {
+            $value = self::readQueueSlot($option);
+            if ($wpdb->last_error !== '' || (isset($expected[$option])
+                ? $value !== $expected[$option]
+                : !in_array($value, [null, '', '-1'], true))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -100,11 +153,20 @@ final class LiteSpeedNativeFullPurge
      */
     public static function observeQueueWrite($value, string $option, $oldValue)
     {
+        $cliCommand = isset(self::FIELDS[$option]) && defined('WP_CLI') && WP_CLI
+            && LiteSpeedCliFullPurgeReceipt::isScoped();
+        if ($cliCommand) {
+            LiteSpeedCliFullPurgeReceipt::observeQueueWrite();
+            if (!self::isNativeGlobalWrite($option) || AdapterSignalGuard::isSuppressed()
+                || (!isset(self::$queued[$option]) && !in_array($oldValue, [false, null, '', '-1'], true))) {
+                self::$ambiguousQueueWrite = true;
+            }
+        }
         if (isset(self::FIELDS[$option]) && !LiteSpeedPurgeResponseGuard::isActive() && $value !== '-1') {
             if (self::isFullInstruction($value, self::FIELDS[$option])) {
                 // LiteSpeed CLI cron queues the primary purge field even while headers_sent() is false.
-                $needsCarrier = headers_sent()
-                    || ($option === 'litespeed.purge.queue' && defined('LITESPEED_CLI') && wp_doing_cron());
+                $needsCarrier = !$cliCommand && (headers_sent()
+                    || ($option === 'litespeed.purge.queue' && defined('LITESPEED_CLI') && wp_doing_cron()));
                 if ($needsCarrier && (self::$owned !== null || !self::hasFullHeader(headers_list()))
                     && !AdapterSignalGuard::isSuppressed() && self::isNativeGlobalWrite($option)
                     && self::hasSupportedNativeQueues() && self::takeOwnership($option, $value)) {
@@ -284,22 +346,28 @@ final class LiteSpeedNativeFullPurge
         $queued = self::$queued;
         $originHadFullHeader = self::hasFullHeader(headers_list());
         $details = ['correlation_id' => $context['correlation_id'] ?? '', 'queued_fields' => array_keys($queued)];
+        $cliCommand = defined('WP_CLI') && WP_CLI && LiteSpeedCliFullPurgeReceipt::isScoped();
 
         // Any duplicate on the origin must finish before the carrier can release ECW.
         $originFinished = false;
         try {
-            $originFinished = HttpResponseLifecycle::finish();
-            $originHasFullHeader = self::hasFullHeader(headers_list());
-            $delivered = $queued !== []
-                ? LiteSpeedHttpPurgeDelivery::deliverNativeFullQueue($queued)
-                    && ($originFinished || (!$originHadFullHeader && !$originHasFullHeader))
-                : $originFinished && $originHasFullHeader && !self::queueHasFullInstruction();
+            if ($cliCommand) {
+                $delivered = LiteSpeedCliFullPurgeReceipt::consume() && !self::$ambiguousQueueWrite
+                    && !$originHadFullHeader && self::cliQueueMatches();
+            } else {
+                $originFinished = HttpResponseLifecycle::finish();
+                $originHasFullHeader = self::hasFullHeader(headers_list());
+                $delivered = $queued !== []
+                    ? LiteSpeedHttpPurgeDelivery::deliverNativeFullQueue($queued)
+                        && ($originFinished || (!$originHadFullHeader && !$originHasFullHeader))
+                    : $originFinished && $originHasFullHeader && !self::queueHasFullInstruction();
+            }
         } catch (\Throwable $error) {
             $delivered = false;
         }
 
         if (!$delivered) {
-            Debug::error('litespeed_native_full_purge_delivery_unconfirmed', $details + [
+            Debug::error('litespeed_native_full_purge_delivery_unconfirmed', $details + ($cliCommand ? ['delivery' => 'native_cli_receipt'] : []) + [
                 'origin_response_finished' => $originFinished,
                 'origin_full_header_present' => $originHadFullHeader,
             ]);

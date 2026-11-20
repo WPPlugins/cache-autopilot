@@ -201,6 +201,7 @@ final class InvalidatorRuntime
         $coreRegistrars = [
             \Ekesto\CacheInvalidator\Integrations\Caching\AdapterManager::class,
             \Ekesto\CacheInvalidator\Integrations\Caching\LiteSpeedHttpPurgeDelivery::class,
+            \Ekesto\CacheInvalidator\Integrations\Caching\LiteSpeedCliFullPurgeReceipt::class,
             \Ekesto\CacheInvalidator\Core\LifecycleProbe::class,
             \Ekesto\CacheInvalidator\Core\InvalidationEngine::class,
             \Ekesto\CacheInvalidator\Listeners\TaxonomyInvalidationListener::class,

@@ -4,7 +4,7 @@ Tags: cache, cache purge, preload, cache clearing, performance
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.5.11
+Stable tag: 1.5.12
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -220,10 +220,10 @@ Yes. Free includes filters for post changes, options, widgets/sidebars, metadata
 
 Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.
 
-= 1.5.11 =
+= 1.5.12 =
 
-*Release Date: 17th November 2026*
+*Release Date: 20th November 2026*
 
-* Fix: LiteSpeed Cache – Fixed a race that could skip background preloading after LiteSpeed Cache full purges triggered by WordPress automatic updates running via WP-CLI cron.
+- Enhancement: LiteSpeed Cache – Full purges triggered via WP-CLI (`wp litespeed-purge all`) now automatically start background warmup.
 
 [View the full changelog](https://ekesto.github.io/cache-autopilot-site/docs/changelog/cache-autopilot/)
