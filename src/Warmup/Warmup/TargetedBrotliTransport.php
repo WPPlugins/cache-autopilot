@@ -147,7 +147,8 @@ final class TargetedBrotliTransport
     {
         // Core flattens both failures to the same code and translated message.
         return $error->get_error_code() === 'http_request_failed'
-            && $error->get_error_message() === __('A valid URL was not provided.');
+            // phpcs:ignore WordPress.WP.I18n.TextDomainMismatch -- The comparison must use the same translation as WP_Http.
+            && $error->get_error_message() === __('A valid URL was not provided.', 'default');
     }
 
     /**

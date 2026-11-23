@@ -353,7 +353,8 @@ final class AsyncInvalidationQueue
         if ($wpdb instanceof \wpdb) {
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Queue mutations require the authoritative value from the database.
             $value = $wpdb->get_var($wpdb->prepare(
-                "SELECT option_value FROM `{$wpdb->options}` WHERE option_name = %s",
+                'SELECT option_value FROM %i WHERE option_name = %s',
+                $wpdb->options,
                 self::OPTION_KEY
             ));
             $raw = is_string($value) ? $value : null;
@@ -396,20 +397,24 @@ final class AsyncInvalidationQueue
                 return $queue;
             }
 
-            $sql = $raw === null
-                ? $wpdb->prepare(
-                    "INSERT IGNORE INTO `{$wpdb->options}` (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
+            if ($raw === null) {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The unique option key prevents overwriting a concurrent insert.
+                $changed = $wpdb->query($wpdb->prepare(
+                    "INSERT IGNORE INTO %i (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
+                    $wpdb->options,
                     self::OPTION_KEY,
                     $replacement
-                )
-                : $wpdb->prepare(
-                    "UPDATE `{$wpdb->options}` SET option_value = %s, autoload = 'no' WHERE option_name = %s AND BINARY option_value = %s",
+                ));
+            } else {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The binary comparison protects concurrent producer and worker updates.
+                $changed = $wpdb->query($wpdb->prepare(
+                    "UPDATE %i SET option_value = %s, autoload = 'no' WHERE option_name = %s AND BINARY option_value = %s",
+                    $wpdb->options,
                     $replacement,
                     self::OPTION_KEY,
                     $raw
-                );
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Conditional writes cannot replace a concurrent producer's or worker's update.
-            $changed = $wpdb->query($sql);
+                ));
+            }
             if ($changed === 1) {
                 wp_cache_delete(self::OPTION_KEY, 'options');
                 wp_cache_delete('alloptions', 'options');

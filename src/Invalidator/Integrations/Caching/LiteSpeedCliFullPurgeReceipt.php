@@ -226,10 +226,12 @@ final class LiteSpeedCliFullPurgeReceipt
      */
     private static function receive(): void
     {
-        $challenge = $_SERVER[self::CHALLENGE_SERVER_KEY];
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Before wp_magic_quotes(); the raw signed header must pass the full format and signature checks.
+        $challenge = $_SERVER[self::CHALLENGE_SERVER_KEY] ?? null;
         if (!is_string($challenge) || strlen($challenge) > 240
             || !preg_match('/\A([a-f0-9]{32})\.([0-9]{10})\.([a-f0-9]{64}|-)\.([a-f0-9]{64}|-)\.([a-f0-9]{64})\z/', $challenge, $parts)
             || ($parts[3] === '-' && $parts[4] === '-') || is_multisite() || wp_doing_cron()
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Before wp_magic_quotes(); accept only the exact native GET method.
             || ($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET' || headers_sent() || !self::canSign()) {
             return;
         }
@@ -237,6 +239,7 @@ final class LiteSpeedCliFullPurgeReceipt
         $url = self::endpoint();
         $claim = substr($challenge, 0, -65);
         if ($expiry <= time() || $expiry > time() + self::TTL || $url === ''
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Before wp_magic_quotes(); compare the raw URI exactly to the configured carrier path.
             || ($_SERVER['REQUEST_URI'] ?? '') !== wp_parse_url($url, PHP_URL_PATH)
             || !hash_equals(self::sign('request', $url, $claim), $parts[5])) {
             return;
@@ -278,6 +281,7 @@ final class LiteSpeedCliFullPurgeReceipt
     private static function nativeCarrier(): string
     {
         $kick = false;
+        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Distinguish the native command carrier from its shutdown retry without collecting arguments.
         foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 24) as $frame) {
             $class = $frame['class'] ?? '';
             $method = $frame['function'] ?? '';

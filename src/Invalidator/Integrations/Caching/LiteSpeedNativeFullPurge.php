@@ -34,12 +34,14 @@ final class LiteSpeedNativeFullPurge
      */
     public static function registerHooks(): void
     {
-        $uri = $_SERVER['REQUEST_URI'] ?? '';
-        $path = is_string($uri) ? explode('?', $uri, 2)[0] : '';
-        $route = $_GET['rest_route'] ?? '';
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Raw URI before wp_magic_quotes(); used only to identify the worker request for queue protection.
+        $uri = isset($_SERVER['REQUEST_URI']) && is_string($_SERVER['REQUEST_URI']) ? $_SERVER['REQUEST_URI'] : '';
+        $path = explode('?', $uri, 2)[0];
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Raw route before wp_magic_quotes(); ImmediateKick separately authenticates and consumes the claim.
+        $route = isset($_GET['rest_route']) && is_string($_GET['rest_route']) ? $_GET['rest_route'] : '';
         $warmupRequest = (defined('DOING_CRON') && DOING_CRON)
             || str_ends_with(rtrim($path, '/'), '/internal/immediate-kick')
-            || (is_string($route) && str_ends_with(rtrim($route, '/'), '/internal/immediate-kick'));
+            || str_ends_with(rtrim($route, '/'), '/internal/immediate-kick');
 
         add_filter('pre_update_option', [self::class, 'observeQueueWrite'], PHP_INT_MAX, 3);
         foreach (array_keys(self::FIELDS) as $option) {
@@ -208,6 +210,7 @@ final class LiteSpeedNativeFullPurge
      */
     private static function isNativeGlobalWrite(string $option): bool
     {
+        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Native caller frames establish queue ownership; arguments are omitted.
         foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
             if (($frame['class'] ?? '') === 'LiteSpeed\\Purge') {
                 $function = $frame['function'] ?? '';

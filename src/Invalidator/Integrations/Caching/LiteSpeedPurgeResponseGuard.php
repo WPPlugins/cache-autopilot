@@ -36,7 +36,9 @@ final class LiteSpeedPurgeResponseGuard
         if (self::$installed || headers_sent()) {
             return;
         }
-        $uri = isset($_SERVER['REQUEST_URI']) ? (string) $_SERVER['REQUEST_URI'] : '';
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Before wp_magic_quotes(); inspect the raw URI only to install the outer buffer.
+        $uri = isset($_SERVER['REQUEST_URI']) && is_string($_SERVER['REQUEST_URI']) ? $_SERVER['REQUEST_URI'] : '';
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Raw route hint before wp_magic_quotes(); the REST permission callback authenticates the purge claim.
         $route = isset($_GET['rest_route']) && is_string($_GET['rest_route']) ? $_GET['rest_route'] : '';
         if (strpos($uri, '/internal/litespeed-purge') === false && strpos($route, '/internal/litespeed-purge') === false) {
             return;

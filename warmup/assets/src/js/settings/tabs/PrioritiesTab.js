@@ -3,7 +3,7 @@ import { __, sprintf } from "@wordpress/i18n";
 import { useDispatch } from "@wordpress/data";
 import { store as noticesStore } from "@wordpress/notices";
 import { Spinner, Button, Icon } from "@wordpress/components";
-import { check, cancelCircleFilled as errorIcon } from "@wordpress/icons";
+import { check, error as errorIcon } from "@wordpress/icons";
 import CustomSection from "../components/CustomSection";
 import PostTypePills from "../components/PostTypePills";
 import PriorityPageSelector from "../components/PriorityPageSelector";

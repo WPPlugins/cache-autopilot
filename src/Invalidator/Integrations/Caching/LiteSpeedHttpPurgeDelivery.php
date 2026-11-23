@@ -928,7 +928,12 @@ final class LiteSpeedHttpPurgeDelivery
     private static function hasHeadroom(float $started): bool
     {
         $max = (int) ini_get('max_execution_time');
-        $requestStart = (float) ($_SERVER['REQUEST_TIME_FLOAT'] ?? $started);
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- PHP supplies a numeric timestamp, checked for type and range before use.
+        $requestTime = $_SERVER['REQUEST_TIME_FLOAT'] ?? null;
+        $requestStart = is_numeric($requestTime) ? (float) $requestTime : $started;
+        if (!is_finite($requestStart) || $requestStart <= 0) {
+            $requestStart = $started;
+        }
         if ($max > 0 && microtime(true) - $requestStart + self::DISPATCH_TIMEOUT_SECONDS + 2 >= $max) {
             return false;
         }

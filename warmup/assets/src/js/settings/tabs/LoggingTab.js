@@ -3,7 +3,7 @@ import { useState } from "@wordpress/element";
 import { useDispatch } from "@wordpress/data";
 import { store as noticesStore } from "@wordpress/notices";
 import { Button, Icon } from "@wordpress/components";
-import { check, cancelCircleFilled as errorIcon } from "@wordpress/icons";
+import { check, error as errorIcon } from "@wordpress/icons";
 import apiFetch from "@wordpress/api-fetch";
 import { NextNumberControl } from "../components/NextControls";
 import CustomSection from "../components/CustomSection";

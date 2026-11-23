@@ -101,7 +101,9 @@ final class CachePluginSetup
             wp_die(esc_html__('You do not have permission to dismiss this notice.', 'cache-autopilot'), '', ['response' => 403]);
         }
 
-        if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- The unslashed method must match the exact POST literal below.
+        $method = isset($_SERVER['REQUEST_METHOD']) && is_string($_SERVER['REQUEST_METHOD']) ? wp_unslash($_SERVER['REQUEST_METHOD']) : '';
+        if ($method !== 'POST') {
             wp_die(esc_html__('Invalid dismissal request.', 'cache-autopilot'), '', ['response' => 405]);
         }
 

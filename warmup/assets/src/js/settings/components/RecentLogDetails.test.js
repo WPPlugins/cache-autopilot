@@ -19,7 +19,6 @@ jest.mock("@wordpress/icons", () => ({
     close: {},
     closeSmall: {},
     copy: {},
-    copySmall: {},
     external: {},
 }));
 

@@ -1,10 +1,10 @@
 === Cache Autopilot ===
 Contributors: ekesto
 Tags: cache, cache purge, preload, cache clearing, performance
-Requires at least: 6.5
-Tested up to: 7.1
+Requires at least: 6.6
+Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.5.12
+Stable tag: 1.5.13
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -220,10 +220,19 @@ Yes. Free includes filters for post changes, options, widgets/sidebars, metadata
 
 Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.
 
-= 1.5.12 =
+= 1.5.13 =
 
-*Release Date: 20th November 2026*
+*Release Date 23rd November 2026*
 
-- Enhancement: LiteSpeed Cache – Full purges triggered via WP-CLI (`wp litespeed-purge all`) now automatically start background warmup.
+* Compatibility: Cache Autopilot now requires WordPress 6.6 or newer.
+* Compatibility: Tested with WordPress 7.2 (RC2), including full Free and PRO regression testing.
+* Compatibility: Updated the WordPress libraries used by Cache Invalidator and Cache Warmup and fixed the display of error icons on both settings screens.
+* Compatibility: WP Rocket – Improved compatibility with version 3.24.2 for manual URL purges, content updates, and language-specific cache clears.
+* Fix: Editorial Notes and reactions no longer trigger unnecessary frontend cache purges.
+* Fix: Synced-pattern references containing JSON whitespace are now detected correctly.
+* Fix: Synced-pattern changes now refresh affected archive URLs, even when no individual pages are resolved.
+* Enhancement: Synced-pattern resolution now detects database query failures and applies the configured fallback instead of proceeding with incomplete results.
+* Enhancement: WordPress.org Plugin Check compatibility, resolving all reported errors and warnings.
+* [PRO] Fix: ACF relationship changes now correctly refresh affected WordPress Pages, including during background processing.
 
 [View the full changelog](https://ekesto.github.io/cache-autopilot-site/docs/changelog/cache-autopilot/)

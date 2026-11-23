@@ -506,6 +506,7 @@ export default function SettingsTab({
                             "Run invalidation asynchronously instead of during the current request.",
                             "cache-autopilot",
                         )}
+                        className="mb-md"
                         checked={async_enabled}
                         onChange={(val) => update("async_enabled", val)}
                     />

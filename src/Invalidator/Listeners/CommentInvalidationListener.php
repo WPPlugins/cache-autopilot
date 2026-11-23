@@ -92,6 +92,10 @@ final class CommentInvalidationListener
      */
     private static function invalidateForComment(int $commentId, \WP_Comment $comment, string $event): void
     {
+        if (in_array($comment->comment_type, ['note', 'reaction'], true)) {
+            return;
+        }
+
         if (!InvalidatorRuntime::settingsRepository()->isInvalidationEnabled()) {
             return;
         }

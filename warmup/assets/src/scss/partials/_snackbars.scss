@@ -43,6 +43,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    fill: currentColor;
 }
 
 .ekesto-snackbar.components-snackbar {
@@ -53,8 +54,4 @@
 .ekesto-snackbar.components-snackbar .components-snackbar__icon,
 .ekesto-snackbar.components-snackbar .components-snackbar__icon svg {
     color: inherit;
-}
-
-.ekesto-snackbar.components-snackbar .components-snackbar__icon svg path {
-    fill: currentColor;
 }

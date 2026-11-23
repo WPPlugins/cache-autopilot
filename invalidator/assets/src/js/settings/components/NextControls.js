@@ -6,7 +6,14 @@ import {
 } from "@wordpress/components";
 
 // Wrapper components that handle the WordPress component quirks
-export function NextToggleControl({ label, help, checked, onChange, disabled }) {
+export function NextToggleControl({
+    label,
+    help,
+    checked,
+    onChange,
+    disabled,
+    className = "",
+}) {
     return (
         <ToggleControl
             label={label}
@@ -14,6 +21,7 @@ export function NextToggleControl({ label, help, checked, onChange, disabled }) 
             checked={checked}
             onChange={onChange}
             disabled={disabled}
+            className={className}
         />
     );
 }

@@ -3,7 +3,7 @@ import { useDispatch } from "@wordpress/data";
 import { store as noticesStore } from "@wordpress/notices";
 import { Button, TabPanel, Modal, Icon, Notice } from "@wordpress/components";
 import { __, sprintf } from "@wordpress/i18n";
-import { check, cancelCircleFilled as error } from "@wordpress/icons";
+import { check, error } from "@wordpress/icons";
 import apiFetch from "@wordpress/api-fetch";
 import ecwLogo from "../../../images/ecw-logo.svg";
 import { getProductBranding } from "@cache-autopilot/warmup-branding";

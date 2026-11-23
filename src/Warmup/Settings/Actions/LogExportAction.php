@@ -36,17 +36,21 @@ final class LogExportAction
             wp_die(esc_html__('Not allowed.', 'cache-autopilot'), '', ['response' => 403]);
         }
 
-        if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- The unslashed method must match the exact POST literal below.
+        $method = isset($_SERVER['REQUEST_METHOD']) && is_string($_SERVER['REQUEST_METHOD']) ? wp_unslash($_SERVER['REQUEST_METHOD']) : '';
+        if ($method !== 'POST') {
             wp_die(esc_html__('Use the support panel to download the Warmup Log.', 'cache-autopilot'), '', ['response' => 405]);
         }
         check_admin_referer(self::ACTION);
 
         $mode = isset($_POST['log_scope']) && is_string($_POST['log_scope'])
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Only the exact last and all values are accepted below.
             ? wp_unslash($_POST['log_scope'])
             : '';
         $limit = null;
         if ($mode === 'last') {
             $rawLimit = isset($_POST['log_limit']) && is_string($_POST['log_limit'])
+                // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Digits and a positive in-range integer are required below.
                 ? wp_unslash($_POST['log_limit'])
                 : '';
             $limit = ctype_digit($rawLimit)
@@ -132,11 +136,22 @@ final class LogExportAction
         while ($limit === null || $written < $limit) {
             $batchLimit = $limit === null ? self::BATCH_ROWS : min(self::BATCH_ROWS, $limit - $written);
             // Probe the text sizes before fetching the payload. A large run gets a batch to itself.
-            $sql = 'SELECT id, COALESCE(OCTET_LENGTH(message), 0) + COALESCE(OCTET_LENGTH(details), 0) AS payload_bytes FROM %i';
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- Static query, with prepared table, cursor and limit.
-            $candidates = $wpdb->get_results($cursor === null
-                ? $wpdb->prepare($sql . ' ORDER BY id DESC LIMIT %d', $table, $batchLimit)
-                : $wpdb->prepare($sql . ' WHERE id < %d ORDER BY id DESC LIMIT %d', $table, $cursor, $batchLimit), ARRAY_A);
+            if ($cursor === null) {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Read current payload sizes from the plugin's log table for this export batch.
+                $candidates = $wpdb->get_results($wpdb->prepare(
+                    'SELECT id, COALESCE(OCTET_LENGTH(message), 0) + COALESCE(OCTET_LENGTH(details), 0) AS payload_bytes FROM %i ORDER BY id DESC LIMIT %d',
+                    $table,
+                    $batchLimit
+                ), ARRAY_A);
+            } else {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Read current payload sizes below this export's cursor.
+                $candidates = $wpdb->get_results($wpdb->prepare(
+                    'SELECT id, COALESCE(OCTET_LENGTH(message), 0) + COALESCE(OCTET_LENGTH(details), 0) AS payload_bytes FROM %i WHERE id < %d ORDER BY id DESC LIMIT %d',
+                    $table,
+                    $cursor,
+                    $batchLimit
+                ), ARRAY_A);
+            }
             if ($wpdb->last_error !== '' || !is_array($candidates)) {
                 return false;
             }

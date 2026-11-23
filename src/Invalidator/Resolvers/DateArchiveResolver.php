@@ -66,7 +66,8 @@ final class DateArchiveResolver
         }
 
         $query = $wpdb->prepare(
-            "SELECT DISTINCT DATE(post_date) FROM {$wpdb->posts} WHERE post_type = %s AND post_status = %s AND post_date <> %s ORDER BY DATE(post_date) ASC",
+            'SELECT DISTINCT DATE(post_date) FROM %i WHERE post_type = %s AND post_status = %s AND post_date <> %s ORDER BY DATE(post_date) ASC',
+            $wpdb->posts,
             'post',
             'publish',
             '0000-00-00 00:00:00'
@@ -75,6 +76,7 @@ final class DateArchiveResolver
             return [];
         }
 
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- Full warmup needs current distinct publication dates. Only the checked prepare() result reaches get_col().
         $dates = $wpdb->get_col($query);
         if (!is_array($dates)) {
             return [];

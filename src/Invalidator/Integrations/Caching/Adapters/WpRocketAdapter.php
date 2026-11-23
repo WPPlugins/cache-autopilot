@@ -20,6 +20,9 @@ final class WpRocketAdapter implements CacheAdapterInterface, UrlPurgeCapableAda
     use EmitsFullInvalidationFromCacheClear;
     use EmitsSingleTargetCacheAdapterInvalidation;
 
+    /** @var array<int,array<int,true>> Post IDs WP Rocket has already purged, by site. */
+    private array $completedPostPurges = [];
+
     /**
      * Returns a human-readable adapter label.
      *
@@ -78,30 +81,42 @@ final class WpRocketAdapter implements CacheAdapterInterface, UrlPurgeCapableAda
      */
     public function registerHooks(): void
     {
-        add_action('rocket_after_clean_domain', function (): void {
-            $this->emitFullInvalidationFromCacheClear('wp_rocket');
-        }, 10, 0);
+        add_action('rocket_after_clean_domain', function ($language = ''): void {
+            // A language-specific clear does not cover a site-wide warmup.
+            if (is_string($language) && $language !== '' && function_exists('rocket_has_i18n') && rocket_has_i18n()) {
+                return;
+            }
 
-        add_action('rocket_purge_cache', [$this, 'handleManualSingleTargetPurge'], 10, 2);
+            $this->emitFullInvalidationFromCacheClear('wp_rocket');
+        }, 10, 1);
+
+        add_action('after_rocket_clean_post', function (\WP_Post $post): void {
+            $this->completedPostPurges[get_current_blog_id()][$post->ID] = true;
+        }, 10, 1);
+
+        add_action('rocket_purge_cache', [$this, 'handleManualSingleTargetPurge'], 10, 4);
     }
 
     /**
      * Handle WP Rocket manual single-target purge events.
      *
      * @param mixed $type Signal type.
-     * @param mixed $payload Signal payload.
+     * @param mixed $payload Native object ID or the URL from a two-argument call.
+     * @param mixed $taxonomy Native taxonomy name.
+     * @param mixed $url Native URL for a URL purge.
      * @return void
      */
-    public function handleManualSingleTargetPurge($type, $payload): void
+    public function handleManualSingleTargetPurge($type, $payload, $taxonomy = '', $url = null): void
     {
         $hook = (string) current_filter();
+        $signalType = is_string($type) ? sanitize_key($type) : '';
 
-        $classification = $this->classifyManualSignal($type, $payload);
+        $classification = $this->classifyManualSignal($signalType, $signalType === 'url' ? ($url ?? $payload) : $payload);
         if ($classification === null) {
             $this->logIgnoredSingleTarget($hook, 'ambiguous', [
                 'request_type' => 'manual_endpoint',
                 'classification_path' => 'none',
-                'signal_type' => sanitize_key((string) $type),
+                'signal_type' => $signalType,
             ]);
             return;
         }
@@ -159,13 +174,12 @@ final class WpRocketAdapter implements CacheAdapterInterface, UrlPurgeCapableAda
     /**
      * Classify a WP Rocket manual purge signal.
      *
-     * @param mixed $type Signal type.
+     * @param string $signalType Normalized signal type.
      * @param mixed $payload Signal payload.
      * @return array{type:string,urls:array<int,mixed>,post_id:int|null}|null
      */
-    private function classifyManualSignal($type, $payload): ?array
+    private function classifyManualSignal(string $signalType, $payload): ?array
     {
-        $signalType = sanitize_key((string) $type);
         if ($signalType === 'url' && is_scalar($payload)) {
             return [
                 'type' => 'url',
@@ -272,7 +286,7 @@ final class WpRocketAdapter implements CacheAdapterInterface, UrlPurgeCapableAda
      * Purges cache for a specific post ID.
      *
      * @param int $postId Post/page ID to purge.
-     * @return bool True when purge call was executed.
+     * @return bool True when WP Rocket completed the purge or checked a URL it had already purged in this request.
      */
     public function purgePostId(int $postId): bool
     {
@@ -285,18 +299,39 @@ final class WpRocketAdapter implements CacheAdapterInterface, UrlPurgeCapableAda
             return false;
         }
 
-        AdapterSignalGuard::runWithSuppressedSignals(static function () use ($postId): void {
-            rocket_clean_post($postId);
-        });
+        return AdapterSignalGuard::runWithSuppressedSignals(function () use ($postId): bool {
+            $result = rocket_clean_post($postId);
+            if ($result === true) {
+                return true;
+            }
 
-        return true;
+            // WordPress may have already triggered WP Rocket via clean_post_cache.
+            if ($result !== false || !isset($this->completedPostPurges[get_current_blog_id()][$postId]) || defined('DOING_AUTOSAVE')) {
+                return false;
+            }
+
+            $post = get_post($postId);
+            if (!$post instanceof \WP_Post || !is_post_publicly_viewable($post) || !function_exists('rocket_clean_files')) {
+                return false;
+            }
+
+            $url = get_permalink($post);
+            if (!is_string($url) || $url === '') {
+                return false;
+            }
+
+            // The page may have been cached again since the earlier native purge.
+            // A cold page still needs warming when WP Rocket checked the URL.
+            $results = rocket_clean_files([$url]);
+            return $results === null || (is_array($results) && array_key_exists($url, $results));
+        });
     }
 
     /**
      * Purges cache for a specific absolute URL.
      *
      * @param string $url Absolute URL.
-     * @return bool True when purge call was executed.
+     * @return bool True when WP Rocket reports an eviction or the legacy void API completes.
      */
     public function purgeUrl(string $url): bool
     {
@@ -313,17 +348,17 @@ final class WpRocketAdapter implements CacheAdapterInterface, UrlPurgeCapableAda
             return false;
         }
 
-        AdapterSignalGuard::runWithSuppressedSignals(static function () use ($url): void {
-            rocket_clean_files([$url]);
+        return AdapterSignalGuard::runWithSuppressedSignals(static function () use ($url): bool {
+            $results = rocket_clean_files([$url]);
+            // Older versions of WP Rocket did not report per-URL results.
+            return $results === null || (is_array($results) && ($results[$url] ?? false) === true);
         });
-
-        return true;
     }
 
     /**
      * Purges all cache entries for the active site.
      *
-     * @return bool True when purge call was executed.
+     * @return bool True when WP Rocket completed the domain purge.
      */
     public function purgeAll(): bool
     {
@@ -331,10 +366,6 @@ final class WpRocketAdapter implements CacheAdapterInterface, UrlPurgeCapableAda
             return false;
         }
 
-        AdapterSignalGuard::runWithSuppressedSignals(static function (): void {
-            rocket_clean_domain();
-        });
-
-        return true;
+        return AdapterSignalGuard::runWithSuppressedSignals(static fn(): bool => rocket_clean_domain() === true);
     }
 }

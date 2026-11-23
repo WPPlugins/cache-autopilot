@@ -164,6 +164,7 @@ final class InvalidationEngine
     public static function discardAbandonedDateArchiveWrites(array $data): array
     {
         if (self::$dateArchiveWrites !== []) {
+            // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Locate the native writer to retire abandoned snapshots; arguments are omitted.
             $stack = array_reverse(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
             $depth = self::dateArchiveWriterDepth($stack, 'apply_filters');
             if ($depth !== null) {
@@ -196,6 +197,7 @@ final class InvalidationEngine
             return;
         }
 
+        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Record which native write owns the pre-update snapshot; arguments are omitted.
         $stack = array_reverse(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
         $depth = self::dateArchiveWriterDepth($stack, 'do_action');
         if ($depth === null || isset(self::$dateArchiveWrites[$depth])) {
@@ -270,6 +272,7 @@ final class InvalidationEngine
         if (self::$dateArchiveWrites === []) {
             return null;
         }
+        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Match the transition to its native writer across nested saves; arguments are omitted.
         $stack = array_reverse(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
         $depth = self::dateArchiveWriterDepth($stack, 'wp_transition_post_status');
         if ($depth === null) {
@@ -294,6 +297,7 @@ final class InvalidationEngine
             if (!$beforeParentWrite && $parentCall['function'] === 'update' && isset($parentCall['class'])) {
                 // A wpdb query filter can also reenter before the main row update executes.
                 global $wpdb;
+                // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Inspect the parent wpdb update's table and row ID to decide whether its snapshot needs rebasing.
                 $stackWithArgs ??= array_reverse(debug_backtrace(0));
                 $args = $stackWithArgs[$pendingDepth + 1]['args'] ?? [];
                 $whereId = $args[2]['ID'] ?? null;
@@ -3068,9 +3072,19 @@ final class InvalidationEngine
 
                 if ($canTraverseBeyondHost) {
                     $ptObj = get_post_type_object($toPostType);
-                    if ($ptObj && $ptObj->publicly_queryable) {
-                        $targetPostIds = array_merge($targetPostIds, $toIds);
-                        $relationshipTrustedPostIds = array_merge($relationshipTrustedPostIds, $toIds);
+                    $purgeTargetIds = $ptObj && $ptObj->publicly_queryable ? $toIds : [];
+                    if ($toPostType === 'page' && !empty($ptObj->_builtin) && FeatureFlags::isPremium()) {
+                        $purgeTargetIds = array_filter($toIds, static function (int $id): bool {
+                            $page = get_post($id);
+                            return $page instanceof \WP_Post
+                                && $page->post_type === 'page'
+                                && $page->post_status === 'publish'
+                                && ContentVisibility::canEmitPreciseTarget($page);
+                        });
+                    }
+                    if ($purgeTargetIds !== []) {
+                        $targetPostIds = array_merge($targetPostIds, $purgeTargetIds);
+                        $relationshipTrustedPostIds = array_merge($relationshipTrustedPostIds, $purgeTargetIds);
                     }
                 }
             }
@@ -3580,11 +3594,13 @@ final class InvalidationEngine
         array $extraContext = []
     ): void {
         $resolvedPostIds = ContentVisibility::normalizePostIds((array) ($result['post_ids'] ?? []));
-        $hasReferences = (bool) ($result['has_references'] ?? !empty($resolvedPostIds));
+        $isSyncedPattern = $reason === 'synced_pattern_change';
+        $resolvedUrls = $isSyncedPattern ? ContentVisibility::normalizeUrls((array) ($result['target_urls'] ?? [])) : [];
+        $hasReferences = (bool) ($result['has_references'] ?? (!empty($resolvedPostIds) || !empty($resolvedUrls)));
         $uncertain = (bool) ($result['uncertain'] ?? false);
         $exactTargets = [];
         $exactResolver = null;
-        if ($reason === 'synced_pattern_change' && array_key_exists('exact_post_targets', $result)) {
+        if ($isSyncedPattern && array_key_exists('exact_post_targets', $result)) {
             $exactTargets = PurgeCoordinator::validateExactPatternTargets($result['exact_post_targets']);
             if (!empty($exactTargets)) {
                 $languageResolver = LanguageResolverFactory::create();
@@ -3617,7 +3633,7 @@ final class InvalidationEngine
             return;
         }
 
-        if (!empty($resolvedPostIds)) {
+        if (!empty($resolvedPostIds) || !empty($resolvedUrls)) {
             self::logResolvedEntitySummary($post, $result, false, '');
             if ($exactTargets !== []) {
                 self::invalidateResolvedTargets(
@@ -3632,7 +3648,7 @@ final class InvalidationEngine
                     $exactResolver
                 );
             } else {
-                self::invalidateResolvedReferences($post, $resolvedPostIds, $reason, $triggerClass, $triggerKind, $extraContext);
+                self::invalidateResolvedReferences($post, $resolvedPostIds, $resolvedUrls, $reason, $triggerClass, $triggerKind, $extraContext);
             }
             return;
         }
@@ -3886,10 +3902,11 @@ final class InvalidationEngine
     }
 
     /**
-     * Invalidate precise resolver-confirmed post references.
+     * Invalidate precise resolver-confirmed references.
      *
      * @param \WP_Post            $post Changed entity.
      * @param int[]               $resolvedPostIds Resolver-confirmed direct targets.
+     * @param string[]            $resolvedUrls Resolver-confirmed URL targets.
      * @param string              $reason Invalidation reason.
      * @param string              $triggerClass Trigger class.
      * @param string              $triggerKind Trigger kind.
@@ -3899,12 +3916,13 @@ final class InvalidationEngine
     private static function invalidateResolvedReferences(
         \WP_Post $post,
         array $resolvedPostIds,
+        array $resolvedUrls,
         string $reason,
         string $triggerClass = 'post',
         string $triggerKind = 'post',
         array $extraContext = []
     ): void {
-        self::invalidateResolvedTargets($post, $resolvedPostIds, [], $reason, $triggerClass, $triggerKind, $extraContext);
+        self::invalidateResolvedTargets($post, $resolvedPostIds, $resolvedUrls, $reason, $triggerClass, $triggerKind, $extraContext);
     }
 
     /**

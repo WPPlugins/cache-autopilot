@@ -86,11 +86,12 @@ final class SyncedPatternProvider implements StructuralContainerProviderInterfac
         }
 
         $needles = $this->buildRefNeedles($patternIds);
-        $directCandidates = BlockReferenceScanner::findCandidatePostIdsByContentNeedles($directScanPostTypes, $needles);
-        $structuralCandidates = BlockReferenceScanner::findCandidatePostIdsByContentNeedles($structuralScanPostTypes, $needles);
+        $directCandidates = BlockReferenceScanner::findCandidatePostIdsByContentNeedles($directScanPostTypes, $needles, true);
+        $structuralCandidates = BlockReferenceScanner::findCandidatePostIdsByContentNeedles($structuralScanPostTypes, $needles, true);
         $adapterCandidates = BlockReferenceScanner::collectBuilderContainerIds(
             $post,
-            array_merge($directScanPostTypes, $structuralScanPostTypes)
+            array_merge($directScanPostTypes, $structuralScanPostTypes),
+            true
         );
 
         $directTargetIds = [];
@@ -364,9 +365,7 @@ final class SyncedPatternProvider implements StructuralContainerProviderInterfac
     private function scanLocalizedCandidates(\WP_Post $pattern, array $patternIds): array
     {
         $postTypes = array_merge(...$this->resolveScanPostTypes());
-        // Allow JSON whitespace. Parsing below confirms the exact key, block and ID.
-        $needles = array_map(static fn(int $id): string => '%"ref"%:%' . $id . '%', $patternIds);
-        $content = BlockReferenceScanner::findCandidatePostIdsByContentNeedles($postTypes, $needles, true);
+        $content = BlockReferenceScanner::findCandidatePostIdsByContentNeedles($postTypes, $this->buildRefNeedles($patternIds), true);
         $builder = BlockReferenceScanner::collectBuilderContainerIds($pattern, $postTypes, true);
 
         return [
@@ -446,7 +445,7 @@ final class SyncedPatternProvider implements StructuralContainerProviderInterfac
     }
 
     /**
-     * Build raw post_content LIKE needles for numeric block refs.
+     * Build post_content LIKE candidates allowing JSON whitespace before exact block verification.
      *
      * @param int[] $refIds Reference IDs.
      * @return string[]
@@ -454,7 +453,7 @@ final class SyncedPatternProvider implements StructuralContainerProviderInterfac
     private function buildRefNeedles(array $refIds): array
     {
         return array_values(array_map(
-            static fn(int $refId): string => '%"ref":' . $refId . '%',
+            static fn(int $refId): string => '%"ref"%:%' . $refId . '%',
             ContentVisibility::normalizePostIds($refIds)
         ));
     }

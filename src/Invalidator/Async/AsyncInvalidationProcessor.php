@@ -3,10 +3,12 @@ declare(strict_types=1);
 
 namespace Ekesto\CacheInvalidator\Async;
 
+use Ekesto\CacheInvalidator\ContentVisibility;
 use Ekesto\CacheInvalidator\Integrations\Caching\AdapterManager;
 use Ekesto\CacheInvalidator\Integrations\Caching\CacheAdapterInterface;
 use Ekesto\CacheInvalidator\Core\EmissionBuilder;
 use Ekesto\CacheInvalidator\Core\EmissionHelper;
+use Ekesto\CacheInvalidator\Core\FeatureFlags;
 use Ekesto\CacheInvalidator\Core\GlobalInvalidationExecutor;
 use Ekesto\CacheInvalidator\Core\InvalidationEngine;
 use Ekesto\CacheInvalidator\InvalidatorRuntime;
@@ -614,10 +616,20 @@ final class AsyncInvalidationProcessor
 
                 if ($canTraverse) {
                     $ptObj = get_post_type_object($toPostType);
-                    if ($ptObj && $ptObj->publicly_queryable) {
-                        $processedPostCount += count($toIds);
+                    $purgeTargetIds = $ptObj && $ptObj->publicly_queryable ? $toIds : [];
+                    if ($toPostType === 'page' && !empty($ptObj->_builtin) && FeatureFlags::isPremium()) {
+                        $purgeTargetIds = array_filter($toIds, static function (int $id): bool {
+                            $page = get_post($id);
+                            return $page instanceof \WP_Post
+                                && $page->post_type === 'page'
+                                && $page->post_status === 'publish'
+                                && ContentVisibility::canEmitPreciseTarget($page);
+                        });
+                    }
+                    if ($purgeTargetIds !== []) {
+                        $processedPostCount += count($purgeTargetIds);
                         $urls = array_merge($urls, self::preparePostIds(
-                            $toIds,
+                            $purgeTargetIds,
                             $adapter,
                             $resolver,
                             $fanoutLanguages,

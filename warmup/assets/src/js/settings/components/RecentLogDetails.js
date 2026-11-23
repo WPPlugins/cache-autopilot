@@ -2,14 +2,13 @@ import { useEffect, useRef, useState } from "@wordpress/element";
 import { __, sprintf } from "@wordpress/i18n";
 import { Button, Notice } from "@wordpress/components";
 import apiFetch from "@wordpress/api-fetch";
-import { copySmall, copy, check, external } from "@wordpress/icons";
+import { copy, check, external } from "@wordpress/icons";
 import {
     getBrotliProfileErrorMessage,
     getFallbackReasonDisplay,
     formatTransportUsedLabel,
 } from "../utils/fallbackReason";
 
-const COPY_ICON = copySmall || copy;
 const DETAILS_PAGE_SIZE = 200;
 const DETAILS_REFRESH_MS = 2000;
 const TERMINAL_STATUSES = new Set(["finished", "failed", "restarted", "stopped", "stale"]);
@@ -477,7 +476,7 @@ export default function RecentLogDetails({ log, detailsId, detailView, setDetail
                                                 icon={
                                                     isCopyLocked
                                                         ? check
-                                                        : COPY_ICON
+                                                        : copy
                                                 }
                                                 className='ecw-log-table__icon-button'
                                                 onClick={() =>
