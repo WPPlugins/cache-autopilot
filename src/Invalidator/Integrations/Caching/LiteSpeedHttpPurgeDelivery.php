@@ -654,14 +654,17 @@ final class LiteSpeedHttpPurgeDelivery
                 if (!LiteSpeedPurgeJobStore::save($job, $token)) {
                     return;
                 }
+                $job['eci_emission_followed'] = false;
+                $job['eci_emission_suppressed'] = false;
                 if ($job['emission'] !== []) {
                     $context = $job['emission']['context'];
                     $context['purged_urls_directly'] = (array) ($job['plan']['url_targets'] ?? []);
                     $context['purge_skipped_urls'] = [];
                     $context['litespeed_http_delivery_confirmed'] = true;
                     $context['litespeed_delivery_mode'] = $job['delivery_mode'];
-                    self::logJob('eci_emission_started', $job);
+                    $beforeDispatch = static fn() => self::logJob('eci_emission_started', $job);
                     if ($nativeFull) {
+                        $beforeDispatch();
                         if (self::isUnsafeExecutionContext() || LiteSpeedNativeFullPurge::workerCarriesFullPurge()) {
                             if (!self::dispatchNativeFullEmission($context)) {
                                 self::failJob($job, $token, 'native_full_emission_dispatch_failed');
@@ -670,14 +673,19 @@ final class LiteSpeedHttpPurgeDelivery
                         } else {
                             LiteSpeedNativeFullPurge::emit($context);
                         }
+                        $job['eci_emission_followed'] = true;
                     } else {
-                        EmissionHelper::emitPrepared($job['emission']['urls'], $context, true);
+                        $job['eci_emission_followed'] = EmissionHelper::dispatchPrepared(
+                            $job['emission']['urls'],
+                            $context,
+                            true,
+                            $beforeDispatch
+                        );
                     }
-                    // Synchronous ECI listeners (including ECW intake) have returned at this point.
-                    self::logJob('eci_emitted', $job);
+                    $job['eci_emission_suppressed'] = !$job['eci_emission_followed'];
+                    self::logJob($job['eci_emission_followed'] ? 'eci_emitted' : 'eci_emission_suppressed', $job);
                 }
                 $job['state'] = 'completed';
-                $job['eci_emission_followed'] = $job['emission'] !== [];
                 $job['delivery_duration_ms'] = round((microtime(true) - $job['delivery_started_at']) * 1000);
                 if (LiteSpeedPurgeJobStore::finish($job, $token)) {
                     self::logJob('completed', $job);
@@ -916,6 +924,7 @@ final class LiteSpeedHttpPurgeDelivery
             'post_operations' => (int) ($job['post_operations'] ?? 0), 'url_operations' => (int) ($job['url_operations'] ?? 0),
             'delivery_duration_ms' => $job['delivery_duration_ms'] ?? 0,
             'eci_emission_followed' => !empty($job['eci_emission_followed']),
+            'eci_emission_suppressed' => !empty($job['eci_emission_suppressed']),
         ], $extra));
     }
 

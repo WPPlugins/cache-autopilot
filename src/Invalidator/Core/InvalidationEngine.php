@@ -58,7 +58,10 @@ final class InvalidationEngine
     /** @var array<int,array{id:int,before:array,after:array,pre_hook:array}> Pending date states keyed by the native writer's stack position. */
     private static array $dateArchiveWrites = [];
 
-    /** @var \WeakMap<\WP_Post,array{claimed:bool,date_write:?array}>|null Published save operations in this request. */
+    /** @var array<int,array{id:int,slug:string,url:string}> Previous CPT permalinks keyed by the native writer. */
+    private static array $cptPermalinkWrites = [];
+
+    /** @var \WeakMap<\WP_Post,array{claimed:bool,date_write:?array,previous_permalink?:string}>|null Published save operations in this request. */
     private static ?\WeakMap $publishedSaveOperations = null;
 
     /** Prefix for atomic, cross-request content lifecycle correlation leases. */
@@ -148,6 +151,7 @@ final class InvalidationEngine
     {
         add_filter('wp_insert_post_data', [self::class, 'discardAbandonedDateArchiveWrites']);
         add_action('pre_post_update', [self::class, 'handlePrePostUpdate'], 10, 2);
+        add_action('pre_post_update', [self::class, 'capturePreviousCptPermalink'], PHP_INT_MAX, 2);
         add_action('transition_post_status', [self::class, 'handleTransitionPostStatus'], 10, 3);
         add_action('save_post', [self::class, 'handleSavePost'], 20, 3);
         add_action('before_delete_post', [self::class, 'handleBeforeDeletePost'], 10, 2);
@@ -163,14 +167,14 @@ final class InvalidationEngine
      */
     public static function discardAbandonedDateArchiveWrites(array $data): array
     {
-        if (self::$dateArchiveWrites !== []) {
+        if (self::$dateArchiveWrites !== [] || self::$cptPermalinkWrites !== []) {
             // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Locate the native writer to retire abandoned snapshots; arguments are omitted.
             $stack = array_reverse(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
-            $depth = self::dateArchiveWriterDepth($stack, 'apply_filters');
+            $depth = self::nativePostWriterDepth($stack, 'apply_filters');
             if ($depth !== null) {
-                foreach (array_keys(self::$dateArchiveWrites) as $pendingDepth) {
+                foreach (array_keys(self::$dateArchiveWrites + self::$cptPermalinkWrites) as $pendingDepth) {
                     if ($pendingDepth >= $depth) {
-                        unset(self::$dateArchiveWrites[$pendingDepth]);
+                        unset(self::$dateArchiveWrites[$pendingDepth], self::$cptPermalinkWrites[$pendingDepth]);
                     }
                 }
             }
@@ -199,7 +203,7 @@ final class InvalidationEngine
 
         // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Record which native write owns the pre-update snapshot; arguments are omitted.
         $stack = array_reverse(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
-        $depth = self::dateArchiveWriterDepth($stack, 'do_action');
+        $depth = self::nativePostWriterDepth($stack, 'do_action');
         if ($depth === null || isset(self::$dateArchiveWrites[$depth])) {
             return;
         }
@@ -215,13 +219,53 @@ final class InvalidationEngine
     }
 
     /**
+     * Capture the public permalink before WordPress commits a CPT slug change.
+     *
+     * @param int $postId Updated post ID.
+     * @param array<string,mixed> $data Incoming WordPress post data.
+     * @return void
+     */
+    public static function capturePreviousCptPermalink(int $postId, array $data): void
+    {
+        $type = (string) ($data['post_type'] ?? '');
+        $slug = (string) ($data['post_name'] ?? '');
+        if ($postId <= 0 || $type === '' || $slug === '' || ($data['post_status'] ?? '') !== 'publish'
+            || !empty(get_post_type_object($type)->_builtin)) {
+            return;
+        }
+
+        $settings = InvalidatorRuntime::settingsRepository();
+        if (!$settings->isInvalidationEnabled() || !$settings->isPostTypeEnabled($type)) {
+            return;
+        }
+
+        $before = get_post($postId);
+        if (!$before instanceof \WP_Post || $before->post_type !== $type || $before->post_status !== 'publish'
+            || $before->post_name === $slug) {
+            return;
+        }
+
+        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Associate the snapshot with this native write, including nested updates.
+        $stack = array_reverse(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
+        $depth = self::nativePostWriterDepth($stack, 'do_action');
+        if ($depth === null || isset(self::$cptPermalinkWrites[$depth])) {
+            return;
+        }
+
+        $url = ContentVisibility::resolvePreciseUrlForPost($before);
+        if ($url !== '') {
+            self::$cptPermalinkWrites[$depth] = ['id' => $postId, 'slug' => $slug, 'url' => $url];
+        }
+    }
+
+    /**
      * Locate the operation that directly dispatched this Core hook.
      *
      * @param array<int,array<string,mixed>> $stack PHP frames in caller order.
      * @param string $dispatch Function Core calls to dispatch this hook.
      * @return int|null Stable stack position for this writer until it returns.
      */
-    private static function dateArchiveWriterDepth(array $stack, string $dispatch): ?int
+    private static function nativePostWriterDepth(array $stack, string $dispatch): ?int
     {
         $hookDepth = null;
         for ($depth = count($stack) - 2; $depth >= 0; --$depth) {
@@ -274,7 +318,7 @@ final class InvalidationEngine
         }
         // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Match the transition to its native writer across nested saves; arguments are omitted.
         $stack = array_reverse(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
-        $depth = self::dateArchiveWriterDepth($stack, 'wp_transition_post_status');
+        $depth = self::nativePostWriterDepth($stack, 'wp_transition_post_status');
         if ($depth === null) {
             return null;
         }
@@ -322,6 +366,31 @@ final class InvalidationEngine
     }
 
     /**
+     * Take the old URL only for the matching committed published update.
+     *
+     * @param \WP_Post $post Committed WordPress post.
+     * @return string Previous permalink, or an empty string.
+     */
+    private static function takePreviousCptPermalink(\WP_Post $post): string
+    {
+        if (self::$cptPermalinkWrites === []) {
+            return '';
+        }
+
+        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Consume only the snapshot owned by this native write.
+        $stack = array_reverse(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
+        $depth = self::nativePostWriterDepth($stack, 'wp_transition_post_status');
+        if ($depth === null || $stack[$depth]['function'] !== 'wp_insert_post') {
+            return '';
+        }
+
+        $write = self::$cptPermalinkWrites[$depth] ?? null;
+        unset(self::$cptPermalinkWrites[$depth]);
+        return $write !== null && $write['id'] === (int) $post->ID && $write['slug'] === $post->post_name
+            && $post->post_status === 'publish' ? $write['url'] : '';
+    }
+
+    /**
      * Cover the recorded published date when Core's status or an existing dedupe guard skips normal delivery.
      *
      * @param \WP_Post $post Post passed by Core.
@@ -357,6 +426,7 @@ final class InvalidationEngine
 
         $postId = (int) $postObj->ID;
         $dateWrite = self::takeDateArchiveWrite($postId);
+        $previousPermalink = self::takePreviousCptPermalink($postObj);
         if ($newStatus === 'publish') {
             // Core passes this instance on to save_post. wp_publish_post() can
             // accept a caller's existing instance, so start a fresh claim here.
@@ -364,6 +434,7 @@ final class InvalidationEngine
             $operations[$postObj] = [
                 'claimed' => false,
                 'date_write' => $dateWrite,
+                'previous_permalink' => $previousPermalink,
             ];
         }
 
@@ -522,7 +593,8 @@ final class InvalidationEngine
             'update_published',
             self::resolveContentLifecycleCorrelationId($postId, $eventKey),
             dateWrite: $dateWrite,
-            dateArchivesOnly: $dateArchivesOnly
+            dateArchivesOnly: $dateArchivesOnly,
+            previousPermalink: $operation['previous_permalink'] ?? ''
         );
     }
 
@@ -1537,6 +1609,7 @@ final class InvalidationEngine
      * @param LanguageResolverInterface|null $resolver Language resolver.
      * @param string[]                       $fanoutLanguages Pre-resolved fanout languages.
      * @param bool                           $preserveResolvedPostIds Purge each resolved ID in its own language.
+     * @param bool                           $publicPostSelection Restrict operations to eligible selected public content.
      * @return string[] Purged URLs.
      */
     public static function purgePostIds(
@@ -1544,7 +1617,8 @@ final class InvalidationEngine
         CacheAdapterInterface $adapter,
         ?LanguageResolverInterface $resolver,
         array $fanoutLanguages,
-        bool $preserveResolvedPostIds = false
+        bool $preserveResolvedPostIds = false,
+        bool $publicPostSelection = false
     ): array {
         $postIds = array_values(array_unique(array_filter(
             array_map('absint', $postIds),
@@ -1553,6 +1627,14 @@ final class InvalidationEngine
 
         if ($postIds === []) {
             return [];
+        }
+
+        if ($publicPostSelection) {
+            if (LiteSpeedHttpPurgeDelivery::supportsPreparedDelivery($adapter)) {
+                $plan = PurgeCoordinator::planResolvedTargets($postIds, [], $resolver, $fanoutLanguages, $preserveResolvedPostIds, true);
+                return !empty(PurgeCoordinator::executePrepared($plan)['confirmed']) ? $plan['post_urls'] : [];
+            }
+            return self::resolvePostTargets($postIds, $resolver, $fanoutLanguages, $preserveResolvedPostIds, true, $adapter)['post_urls'];
         }
 
         $languages = array_values(array_unique(array_filter(array_map(
@@ -1667,17 +1749,40 @@ final class InvalidationEngine
      * @param LanguageResolverInterface|null $resolver Resolver.
      * @param string[] $languages Languages.
      * @param bool $preserveResolvedPostIds Resolve each ID in its own language.
+     * @param bool $publicPostSelection Restrict operations to eligible selected public content.
      * @return array<string,mixed> Result.
      */
     public static function preparePostTargets(
         array $postIds,
         ?LanguageResolverInterface $resolver,
         array $languages,
-        bool $preserveResolvedPostIds = false
+        bool $preserveResolvedPostIds = false,
+        bool $publicPostSelection = false
+    ): array {
+        return self::resolvePostTargets($postIds, $resolver, $languages, $preserveResolvedPostIds, $publicPostSelection);
+    }
+
+    /**
+     * Resolve native post operations, optionally delivering validated selections immediately.
+     * @param int[] $postIds Post IDs.
+     * @param LanguageResolverInterface|null $resolver Language resolver.
+     * @param string[] $languages Target languages.
+     * @param bool $preserveResolvedPostIds Resolve each ID in its own language.
+     * @param bool $publicPostSelection Restrict operations to eligible selected public content.
+     * @param CacheAdapterInterface|null $adapter Immediate adapter, or null for pure preparation.
+     * @return array{operations:array<int,array<string,mixed>>,post_urls:string[]}
+     */
+    private static function resolvePostTargets(
+        array $postIds,
+        ?LanguageResolverInterface $resolver,
+        array $languages,
+        bool $preserveResolvedPostIds,
+        bool $publicPostSelection,
+        ?CacheAdapterInterface $adapter = null
     ): array {
         $postIds = array_values(array_unique(array_filter(array_map('absint', $postIds))));
         if ($preserveResolvedPostIds && $resolver !== null) {
-            return self::resolvePostsInOwnLanguage($postIds, $resolver);
+            return self::resolvePostsInOwnLanguage($postIds, $resolver, $adapter, $publicPostSelection);
         }
 
         $languages = array_values(array_unique(array_filter(array_map(static fn($language): string => trim((string) $language), $languages))));
@@ -1689,9 +1794,14 @@ final class InvalidationEngine
                 if ($resolver !== null && !get_post_type($postId)) {
                     continue;
                 }
-                $operations[] = ['kind' => 'post', 'post_id' => $postId, 'language' => null];
-                $url = self::resolvePreciseEmissionUrlForPostId($postId);
-                if ($url !== '') {
+                $url = self::resolvePreciseEmissionUrlForPostId($postId, $publicPostSelection);
+                if ($publicPostSelection && $url === '') {
+                    continue;
+                }
+                if ($adapter === null) {
+                    $operations[] = ['kind' => 'post', 'post_id' => $postId, 'language' => null];
+                }
+                if (($adapter === null || $adapter->purgePostId($postId)) && $url !== '') {
                     $urls[] = $url;
                 }
             }
@@ -1717,18 +1827,33 @@ final class InvalidationEngine
                     if ($translatedId === null) {
                         continue;
                     }
-                    if (!isset($seen[$translatedId])) {
-                        $seen[$translatedId] = true;
-                        $operations[] = ['kind' => 'post', 'post_id' => (int) $translatedId, 'language' => $language];
+                    $url = self::resolvePreciseEmissionUrlForPostId((int) $translatedId, $publicPostSelection);
+                    $url = $url === '' ? '' : $resolver->mapPermalink($url, $language);
+                    if ($publicPostSelection && !ContentVisibility::isPublicCacheTargetUrl($url)) {
+                        continue;
                     }
-                    $url = self::resolvePreciseEmissionUrlForPostId((int) $translatedId);
-                    if ($url !== '') {
-                        $urls[] = $resolver->mapPermalink($url, $language);
+                    if (!array_key_exists($translatedId, $seen)) {
+                        $seen[$translatedId] = $adapter === null || $adapter->purgePostId((int) $translatedId);
+                        if ($adapter === null) {
+                            $operations[] = ['kind' => 'post', 'post_id' => (int) $translatedId, 'language' => $language];
+                        }
+                    }
+                    if ($seen[$translatedId] && $url !== '') {
+                        $urls[] = $url;
                     }
                 }
             }
         } finally {
             $resolver->switchLanguage($previousLanguage);
+        }
+        if ($publicPostSelection) {
+            // An unmapped selected ID remains a target in its native language.
+            $unmapped = array_diff($postIds, array_keys($seen));
+            if ($unmapped !== []) {
+                $native = self::resolvePostsInOwnLanguage($unmapped, $resolver, $adapter, true);
+                $operations = array_merge($operations, $native['operations']);
+                $urls = array_merge($urls, $native['post_urls']);
+            }
         }
         return ['operations' => $operations, 'post_urls' => array_values(array_unique(array_filter($urls)))];
     }
@@ -1739,12 +1864,14 @@ final class InvalidationEngine
      * @param int[] $postIds Normalized post IDs.
      * @param LanguageResolverInterface $resolver Active multilingual resolver.
      * @param CacheAdapterInterface|null $adapter Purge immediately when supplied.
+     * @param bool $publicPostSelection Restrict operations to eligible selected public content.
      * @return array{operations: array<int,array<string,mixed>>, post_urls: string[]}
      */
     private static function resolvePostsInOwnLanguage(
         array $postIds,
         LanguageResolverInterface $resolver,
-        ?CacheAdapterInterface $adapter = null
+        ?CacheAdapterInterface $adapter = null,
+        bool $publicPostSelection = false
     ): array {
         $operations = [];
         $urls = [];
@@ -1757,14 +1884,24 @@ final class InvalidationEngine
 
                 $language = $resolver->getTriggerLanguage($postId);
                 $resolver->switchLanguage($language ?? $previousLanguage);
-                $operations[] = ['kind' => 'post', 'post_id' => $postId, 'language' => $language];
-                if ($adapter !== null && !$adapter->purgePostId($postId)) {
+                if ($publicPostSelection) {
+                    $url = self::resolvePreciseEmissionUrlForPostId($postId, true);
+                    $url = $url !== '' && $language !== null ? $resolver->mapPermalink($url, $language) : $url;
+                    if (!ContentVisibility::isPublicCacheTargetUrl($url)) {
+                        continue;
+                    }
+                }
+                if ($adapter === null) {
+                    $operations[] = ['kind' => 'post', 'post_id' => $postId, 'language' => $language];
+                } elseif (!$adapter->purgePostId($postId)) {
                     continue;
                 }
-
-                $url = self::resolvePreciseEmissionUrlForPostId($postId);
+                if (!$publicPostSelection) {
+                    $url = self::resolvePreciseEmissionUrlForPostId($postId);
+                    $url = $url !== '' && $language !== null ? $resolver->mapPermalink($url, $language) : $url;
+                }
                 if ($url !== '') {
-                    $urls[] = $language !== null ? $resolver->mapPermalink($url, $language) : $url;
+                    $urls[] = $url;
                 }
             }
         } finally {
@@ -1810,6 +1947,7 @@ final class InvalidationEngine
      * @param bool          $currentPostExists Whether the triggering post still exists after the event.
      * @param array|null    $dateWrite Date state belonging to this native write.
      * @param bool          $dateArchivesOnly Whether this write only needs archive coverage.
+     * @param string        $previousPermalink Previous public URL for this CPT slug change.
      * @return void
      */
     private static function invalidateForPost(
@@ -1819,7 +1957,8 @@ final class InvalidationEngine
         ?\WP_Post $previousPost = null,
         bool $currentPostExists = true,
         ?array $dateWrite = null,
-        bool $dateArchivesOnly = false
+        bool $dateArchivesOnly = false,
+        string $previousPermalink = ''
     ): void
     {
         $adapter = AdapterManager::getActiveAdapter();
@@ -2329,6 +2468,12 @@ final class InvalidationEngine
         }
 
         $urlTargets = TrustDecider::normalizeUrls(array_merge($archiveUrls, $untrustedUrlTargets));
+        $renamedPermalink = $previousPermalink !== '' && in_array($postId, $targetPostIds, true)
+            ? ContentVisibility::resolvePreciseUrlForPost($post)
+            : '';
+        if (untrailingslashit($renamedPermalink) === untrailingslashit($previousPermalink)) {
+            $renamedPermalink = '';
+        }
 
         $eciPurgeStart = microtime(true);
 
@@ -2338,7 +2483,8 @@ final class InvalidationEngine
             $adapter,
             $resolver,
             $triggerLanguage,
-            $purgeContext
+            $purgeContext,
+            $renamedPermalink !== '' ? [$previousPermalink] : []
         );
 
         $eciPurgeDurationMs = round((microtime(true) - $eciPurgeStart) * 1000);
@@ -2414,7 +2560,8 @@ final class InvalidationEngine
         $trustedUrls = TrustDecider::normalizeUrls(array_merge(
             $trustedUrls,
             $baselineTrustedUrls,
-            $relationshipTrustedUrls
+            $relationshipTrustedUrls,
+            TrustDecider::intersectWithUrls([$renamedPermalink], (array) ($result['post_urls'] ?? []))
         ));
         $trustedUrls = TrustDecider::intersectWithUrls($trustedUrls, $purgedUrls);
         $purgedPaginationUrls = TrustDecider::intersectWithUrls(
@@ -4225,15 +4372,18 @@ final class InvalidationEngine
      * Resolve a precise front-end emission URL for one purged post ID.
      *
      * @param int $postId Purged post ID.
+     * @param bool $publicPostSelection Require a published, guest-cacheable permalink.
      * @return string
      */
-    private static function resolvePreciseEmissionUrlForPostId(int $postId): string
+    private static function resolvePreciseEmissionUrlForPostId(int $postId, bool $publicPostSelection = false): string
     {
         $post = get_post($postId);
         if (!$post instanceof \WP_Post) {
             return '';
         }
 
-        return ContentVisibility::resolvePreciseUrlForPost($post);
+        return $publicPostSelection
+            ? ContentVisibility::resolvePublicCacheTargetUrl($post)
+            : ContentVisibility::resolvePreciseUrlForPost($post);
     }
 }

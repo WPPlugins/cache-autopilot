@@ -84,6 +84,7 @@ final class Queue
             'failed' => 0,
             'errors' => [],
             'trusted_set' => [],
+            'fluent_forms_standalone_urls' => [],
             'pagination_set' => [],
             'pagination_context' => [],
             'targeted_update_count' => 0,
@@ -117,13 +118,14 @@ final class Queue
     /**
      * Return the normalized empty preparing-buffer shape.
      *
-     * @return array{run_id:string,urls:array<int,string>}
+     * @return array{run_id:string,urls:array<int,string>,fluent_forms_standalone_urls:array<string,int>}
      */
     private static function defaultPreparingBuffer(): array
     {
         return [
             'run_id' => '',
             'urls' => [],
+            'fluent_forms_standalone_urls' => [],
         ];
     }
 
@@ -138,6 +140,7 @@ final class Queue
             'run_id' => '',
             'urls' => [],
             'trusted_set' => [],
+            'fluent_forms_standalone_urls' => [],
             'pagination_set' => [],
             'pagination_context' => [],
             'normal_set' => [],
@@ -697,14 +700,25 @@ final class Queue
      */
     public static function getPreparingPendingUrls(?array $state = null): array
     {
+        return self::getPreparingPendingTargets($state)['urls'];
+    }
+
+    /**
+     * Read the preparing URLs and their form ownership from the same buffer snapshot.
+     *
+     * @param array<string,mixed>|null $state Optional queue state snapshot.
+     * @return array{urls:array<int,string>,fluent_forms_standalone_urls:array<string,int>}
+     */
+    public static function getPreparingPendingTargets(?array $state = null): array
+    {
         $state = is_array($state) ? self::normalizeState($state) : self::get();
         if (!self::isPreparingFullState($state)) {
-            return [];
+            return ['urls' => [], 'fluent_forms_standalone_urls' => []];
         }
 
         $runId = trim((string) ($state['run_id'] ?? ''));
         if ($runId === '') {
-            return [];
+            return ['urls' => [], 'fluent_forms_standalone_urls' => []];
         }
 
         $legacyUrls = self::normalizeUrlList($state['pending_priority_urls'] ?? []);
@@ -718,10 +732,15 @@ final class Queue
             $buffer = self::defaultPreparingBuffer();
         }
 
-        return self::mergePreparingPendingUrls(
+        $urls = self::mergePreparingPendingUrls(
             $legacyUrls,
             self::normalizeUrlList($buffer['urls'] ?? [])
         );
+
+        return [
+            'urls' => $urls,
+            'fluent_forms_standalone_urls' => $buffer['fluent_forms_standalone_urls'],
+        ];
     }
 
     /**
@@ -863,7 +882,6 @@ final class Queue
                 self::normalizeUrlList($state['pending_priority_urls'] ?? []),
                 $pendingUrls
             ));
-            $state['last_activity'] = time();
             self::set($state);
         }
 
@@ -968,6 +986,11 @@ final class Queue
             array_splice($currentUrls, $cursor, 0, $insertUrls);
 
             $state['urls'] = $currentUrls;
+            if ($buffer['fluent_forms_standalone_urls'] !== []) {
+                $standaloneForms = array_intersect_key($buffer['fluent_forms_standalone_urls'], array_fill_keys($insertUrls, true));
+                $state['fluent_forms_standalone_urls'] = array_replace($state['fluent_forms_standalone_urls'] ?? [], $standaloneForms);
+                $state['trusted_set'] = ($state['trusted_set'] ?? []) + array_fill_keys(array_keys($standaloneForms), true);
+            }
             $state['total_urls'] = count($currentUrls);
             $state['last_activity'] = time();
             if (!self::setIfRunOwned($runId, $state)) {
@@ -1055,7 +1078,6 @@ final class Queue
             'latest_meta' => is_array($meta) ? $meta : [],
             'updated_at' => time(),
         ];
-        $state['last_activity'] = time();
 
         if (!self::setIfRunOwned($runId, $state)) {
             return false;
@@ -1289,6 +1311,7 @@ final class Queue
             'failed' => 0,
             'errors' => [],
             'trusted_set' => $targetedTransfer['trusted_set'],
+            'fluent_forms_standalone_urls' => $targetedTransfer['fluent_forms_standalone_urls'],
             'pagination_set' => $targetedTransfer['pagination_set'],
             'pagination_context' => $targetedTransfer['pagination_context'],
             'last_activity' => time(),
@@ -1339,6 +1362,7 @@ final class Queue
      * @return array{
      *   urls:array<int,string>,
      *   trusted_set:array<string,bool>,
+     *   fluent_forms_standalone_urls:array<string,int>,
      *   pagination_set:array<string,bool>,
      *   pagination_context:array<string,array{archive_url:string,page:int}>
      * }
@@ -1348,6 +1372,7 @@ final class Queue
         return [
             'urls' => [],
             'trusted_set' => [],
+            'fluent_forms_standalone_urls' => [],
             'pagination_set' => [],
             'pagination_context' => [],
         ];
@@ -1364,6 +1389,7 @@ final class Queue
      * @return array{
      *   urls:array<int,string>,
      *   trusted_set:array<string,bool>,
+     *   fluent_forms_standalone_urls:array<string,int>,
      *   pagination_set:array<string,bool>,
      *   pagination_context:array<string,array{archive_url:string,page:int}>
      * }
@@ -1385,6 +1411,10 @@ final class Queue
             $buffer = self::defaultTargetedBuffer();
         }
         $pendingUrls = array_merge($pendingUrls, self::normalizeUrlList($buffer['urls'] ?? []));
+        $reopenedUrls = self::reopenedStandaloneUrls($state, $buffer);
+        if ($reopenedUrls !== []) {
+            $pendingUrls = array_merge($pendingUrls, $reopenedUrls);
+        }
 
         $manualExclusionSet = array_fill_keys(
             Repository::normalizeManualExclusions($manualExclusions),
@@ -1424,6 +1454,10 @@ final class Queue
         return [
             'urls' => $preservedUrls,
             'trusted_set' => array_intersect_key($trustedSet, $preservedSet),
+            'fluent_forms_standalone_urls' => array_intersect_key(
+                array_replace($state['fluent_forms_standalone_urls'], $buffer['fluent_forms_standalone_urls']),
+                $preservedSet
+            ),
             'pagination_set' => $paginationSet,
             'pagination_context' => $paginationContext,
         ];
@@ -1438,6 +1472,7 @@ final class Queue
      * @param array<int,string>    $trustedUrls Trusted subset.
      * @param array<int,string>    $paginationUrls Generated archive pagination subset.
      * @param array<string,array<string,mixed>> $paginationContext Pagination archive identity and page metadata.
+     * @param array<string,int> $standaloneForms Trusted Fluent Forms URL ownership.
      * @return void
      */
     public static function enqueueBatch(
@@ -1446,7 +1481,8 @@ final class Queue
         array $meta = [],
         array $trustedUrls = [],
         array $paginationUrls = [],
-        array $paginationContext = []
+        array $paginationContext = [],
+        array $standaloneForms = []
     ): void
     {
         $canonicalUrls = [];
@@ -1503,6 +1539,7 @@ final class Queue
         $normalCanonicalSet = array_diff_key($seen, $paginationCanonicalSet);
         $paginationContext = self::normalizePaginationContext($paginationContext);
         $paginationContext = array_intersect_key($paginationContext, $paginationCanonicalSet);
+        $standaloneForms = array_intersect_key(self::normalizeStandaloneForms($standaloneForms), $trustedCanonicalSet);
 
         if (!InvalidatorAdapterGate::hasOperationalAdapter([
             'caller' => 'ecw_queue',
@@ -1544,7 +1581,8 @@ final class Queue
                 $meta,
                 $paginationCanonicalSet,
                 $normalCanonicalSet,
-                $paginationContext
+                $paginationContext,
+                $standaloneForms
             );
 
             if (empty($buffered['stale_run'])) {
@@ -1559,7 +1597,7 @@ final class Queue
         }
 
         if (self::isPreparingFullState($state)) {
-            $buffered = self::bufferPreparingBatch($state, $canonicalUrls);
+            $buffered = self::bufferPreparingBatch($state, $canonicalUrls, $standaloneForms);
             $state = $buffered['state'];
             $detailRows = $buffered['detail_rows'];
 
@@ -1594,7 +1632,7 @@ final class Queue
             $state = $correlationResult['state'];
 
             $promoted = self::maybePromoteTrigger($state, $trigger, $meta);
-            $merged = self::appendIntoSingleRunBatch($state, $canonicalUrls);
+            $merged = self::appendIntoSingleRunBatch($state, $canonicalUrls, $standaloneForms);
             $state = $merged['state'];
             $detailRows = $merged['detail_rows'];
 
@@ -1681,6 +1719,10 @@ final class Queue
                 $state['trusted_set'] = $mergedTrusted;
                 $didPersistState = true;
             }
+        }
+        if ($standaloneForms !== []) {
+            $state['fluent_forms_standalone_urls'] = array_replace($state['fluent_forms_standalone_urls'] ?? [], $standaloneForms);
+            $didPersistState = true;
         }
         $existingPagination = $preexistingPaginationSet;
         $mergedPagination = array_diff_key(
@@ -1980,6 +2022,7 @@ final class Queue
      *
      * @param array<string,mixed> $state Active queue state.
      * @param array<int,string>   $urls Canonical URLs.
+     * @param array<string,int> $standaloneForms Trusted Fluent Forms URL ownership.
      * @return array{
      *   state:array<string,mixed>,
      *   detail_rows:array<int,array<string,mixed>>,
@@ -1987,7 +2030,7 @@ final class Queue
      *   total_urls:int
      * }
      */
-    private static function bufferPreparingBatch(array $state, array $urls): array
+    private static function bufferPreparingBatch(array $state, array $urls, array $standaloneForms): array
     {
         $state = self::normalizeState($state);
         $detailRows = [];
@@ -2029,7 +2072,9 @@ final class Queue
         }
 
         $pendingUrls = self::normalizeUrlList($buffer['urls'] ?? []);
-        $didChange = false;
+        $oldStandalone = $buffer['fluent_forms_standalone_urls'] ?? [];
+        $buffer['fluent_forms_standalone_urls'] = array_replace($oldStandalone, $standaloneForms);
+        $didChange = $oldStandalone !== $buffer['fluent_forms_standalone_urls'];
 
         foreach ($urls as $url) {
             $existingIndex = array_search($url, $pendingUrls, true);
@@ -2062,7 +2107,6 @@ final class Queue
             self::setPreparingBuffer($buffer);
 
             $state['total_urls'] = $totalUrls;
-            $state['last_activity'] = time();
         }
 
         return [
@@ -2208,6 +2252,7 @@ final class Queue
      *
      * @param array<string,mixed> $state Active queue state.
      * @param array<int,string>   $urls Canonical URLs.
+     * @param array<string,int> $standaloneForms Trusted Fluent Forms URL ownership.
      * @return array{
      *   state:array<string,mixed>,
      *   detail_rows:array<int,array<string,mixed>>,
@@ -2216,7 +2261,7 @@ final class Queue
      *   total_urls:int
      * }
      */
-    private static function appendIntoSingleRunBatch(array $state, array $urls): array
+    private static function appendIntoSingleRunBatch(array $state, array $urls, array $standaloneForms = []): array
     {
         $state = self::normalizeState($state);
         $detailRows = [];
@@ -2224,9 +2269,10 @@ final class Queue
         $didAdd = false;
 
         $existing = array_fill_keys(array_map('strval', $state['urls']), true);
+        $pending = $standaloneForms === [] ? [] : array_fill_keys(array_slice($state['urls'], $state['cursor']), true);
 
         foreach ($urls as $url) {
-            if (isset($existing[$url])) {
+            if (isset($existing[$url]) && (!isset($standaloneForms[$url]) || isset($pending[$url]))) {
                 continue;
             }
 
@@ -2235,6 +2281,7 @@ final class Queue
             $state['last_activity'] = time();
 
             $existing[$url] = true;
+            $pending[$url] = true;
             $didChange = true;
             $didAdd = true;
 
@@ -2264,6 +2311,7 @@ final class Queue
      * @param array<string,bool> $paginationSet Pagination canonical URL set.
      * @param array<string,bool> $normalSet Normal canonical URL set.
      * @param array<string,array<string,mixed>> $paginationContext Pagination archive identity and page metadata.
+     * @param array<string,int> $standaloneForms Trusted Fluent Forms URL ownership.
      * @return array{did_add:bool,total_urls:int,stale_run:bool,lock_unavailable:bool}
      */
     private static function bufferIntoRunningTargetedRun(
@@ -2274,7 +2322,8 @@ final class Queue
         array $meta,
         array $paginationSet = [],
         array $normalSet = [],
-        array $paginationContext = []
+        array $paginationContext = [],
+        array $standaloneForms = []
     ): array {
         $state = self::normalizeState($state);
         $runId = trim((string) ($state['run_id'] ?? ''));
@@ -2330,7 +2379,8 @@ final class Queue
                 $meta,
                 $paginationSet,
                 $normalSet,
-                $paginationContext
+                $paginationContext,
+                $standaloneForms
             );
         } finally {
             if ($mutationToken !== '') {
@@ -2350,6 +2400,7 @@ final class Queue
      * @param array<string,bool> $paginationSet Pagination canonical URL set.
      * @param array<string,bool> $normalSet Normal canonical URL set.
      * @param array<string,array<string,mixed>> $paginationContext Pagination archive identity and page metadata.
+     * @param array<string,int> $standaloneForms Trusted Fluent Forms URL ownership.
      * @return array{did_add:bool,total_urls:int,stale_run:bool,lock_unavailable:bool}
      */
     private static function persistRunningTargetedBuffer(
@@ -2360,7 +2411,8 @@ final class Queue
         array $meta,
         array $paginationSet = [],
         array $normalSet = [],
-        array $paginationContext = []
+        array $paginationContext = [],
+        array $standaloneForms = []
     ): array {
         $runId = trim((string) ($state['run_id'] ?? ''));
         $buffer = self::getTargetedBuffer();
@@ -2382,16 +2434,21 @@ final class Queue
         $buffer['correlation_history_saturated'] = $correlationResult['state']['correlation_history_saturated'];
 
         $uniqueUrls = array_fill_keys(array_map('strval', array_merge($state['urls'], $buffer['urls'])), true);
+        $pending = $standaloneForms === [] ? [] : array_fill_keys(array_merge(
+            array_slice($state['urls'], $state['cursor']),
+            $buffer['urls']
+        ), true);
         $didAdd = false;
 
         foreach ($urls as $url) {
-            if (isset($uniqueUrls[$url])) {
+            if (isset($uniqueUrls[$url]) && (!isset($standaloneForms[$url]) || isset($pending[$url]))) {
                 continue;
             }
 
             $buffer['urls'][] = $url;
             $buffer['urls'] = self::normalizeUrlList($buffer['urls']);
             $uniqueUrls[$url] = true;
+            $pending[$url] = true;
             $didAdd = true;
         }
 
@@ -2400,6 +2457,7 @@ final class Queue
                 (array) $buffer['trusted_set'] + $trustedSet
             );
         }
+        $buffer['fluent_forms_standalone_urls'] = array_replace($buffer['fluent_forms_standalone_urls'], $standaloneForms);
         $buffer['pagination_set'] = self::normalizeTrustedSet(array_diff_key(
             (array) ($buffer['pagination_set'] ?? []) + $paginationSet,
             $normalSet + array_diff_key(
@@ -2427,6 +2485,7 @@ final class Queue
             || $paginationSet !== []
             || $normalSet !== []
             || $paginationContext !== []
+            || $standaloneForms !== []
             || $buffer['promote_trigger'] !== ''
         ) {
             self::setTargetedBuffer($buffer);
@@ -2462,13 +2521,27 @@ final class Queue
             return $state;
         }
 
+        $reopenedUrls = self::reopenedStandaloneUrls($state, $buffer);
         foreach ($buffer['urls'] as $url) {
             $state['urls'][] = $url;
         }
+        if ($reopenedUrls !== []) {
+            $excluded = array_fill_keys(Repository::getManualExclusions(), true);
+            foreach ($reopenedUrls as $url) {
+                if (!isset($excluded[$url])) {
+                    $state['urls'][] = $url;
+                }
+            }
+        }
+        unset($state['fluent_forms_skipped_attempts']);
 
         $state['total_urls'] = count($state['urls']);
         $state['trusted_set'] = self::normalizeTrustedSet(
             (array) ($state['trusted_set'] ?? []) + (array) ($buffer['trusted_set'] ?? [])
+        );
+        $state['fluent_forms_standalone_urls'] = array_replace(
+            $state['fluent_forms_standalone_urls'] ?? [],
+            $buffer['fluent_forms_standalone_urls']
         );
         $state['pagination_set'] = self::normalizeTrustedSet(array_diff_key(
             (array) ($state['pagination_set'] ?? []) + (array) ($buffer['pagination_set'] ?? []),
@@ -2497,10 +2570,34 @@ final class Queue
             self::maybePromoteTrigger($state, $promoteTrigger, $promoteMeta);
         }
 
-        self::setIfRunOwned($runId, $state);
-        self::clearTargetedBufferIfRunOwned($runId);
+        if (self::setIfRunOwned($runId, $state) || $reopenedUrls === []) {
+            self::clearTargetedBufferIfRunOwned($runId);
+        }
 
         return self::get();
+    }
+
+    /**
+     * Keep one accepted form invalidation that was buffered while a skipped attempt was pending.
+     *
+     * @param array<string,mixed> $state Persisted targeted cursor and attempt outcomes.
+     * @param array<string,mixed> $buffer Newer intake owned by the same run.
+     * @return string[] URLs that have no other pending attempt.
+     */
+    private static function reopenedStandaloneUrls(array $state, array $buffer): array
+    {
+        $skipped = $state['fluent_forms_skipped_attempts'] ?? [];
+        if ($skipped === [] || $buffer['fluent_forms_standalone_urls'] === []) {
+            return [];
+        }
+
+        $candidates = array_intersect_key($skipped, $buffer['fluent_forms_standalone_urls']);
+        if ($candidates === []) {
+            return [];
+        }
+
+        $pending = array_fill_keys(array_merge(array_slice($state['urls'], $state['cursor']), $buffer['urls']), true);
+        return array_keys(array_diff_key($candidates, $pending));
     }
 
     /**
@@ -2625,7 +2722,8 @@ final class Queue
      */
     private static function recoverIfStale(array &$state): void
     {
-        if (empty($state['active'])) {
+        // Preparing runs resume from their persisted snapshot and buffered inputs once the worker lease expires.
+        if (empty($state['active']) || self::isPreparingFullState($state)) {
             return;
         }
 
@@ -2820,83 +2918,128 @@ final class Queue
      * This prevents overlapping Runner::run() executions across concurrent PHP requests
      * (e.g., server cron overlaps, manual kick overlaps, slow batches).
      *
-     * The lock is implemented as an option created via add_option(), which is atomic at DB level.
-     * The lock is a "lease": it has an expires_at timestamp and can be reclaimed after expiry.
+     * The lease is inserted or reclaimed atomically in the options table.
      *
      * @param int $ttlSeconds Lease duration in seconds.
      * @return array{acquired:bool, token:string} Result and owner token.
      */
     public static function acquireRunLock(int $ttlSeconds): array
     {
-        $ttlSeconds = max(5, $ttlSeconds);
+        global $wpdb;
 
         $token = wp_generate_uuid4();
         $now = time();
-
         $payload = [
             'token' => $token,
-            'expires_at' => $now + $ttlSeconds,
+            'expires_at' => $now + max(5, $ttlSeconds),
         ];
 
-        // Fast path: atomically create lock if it doesn't exist.
-        $created = add_option(self::OPTION_RUN_LOCK, $payload, '', false);
-        if ($created) {
-            return [
-                'acquired' => true,
-                'token' => $token,
-            ];
+        $stored = self::readRunLock();
+        if ($stored === null) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Concurrent inserts must leave the first owner's lease in place.
+            $acquired = $wpdb->query($wpdb->prepare(
+                "INSERT IGNORE INTO `{$wpdb->options}` (`option_name`, `option_value`, `autoload`) VALUES (%s, %s, %s)",
+                self::OPTION_RUN_LOCK,
+                maybe_serialize($payload),
+                'no'
+            )) === 1;
+            self::forgetOptionRuntimeCache(self::OPTION_RUN_LOCK);
+        } else {
+            $existing = maybe_unserialize($stored);
+            $expiresAt = is_array($existing) ? (int) ($existing['expires_at'] ?? 0) : 0;
+            $acquired = $expiresAt <= $now && self::replaceRunLock($stored, $payload);
         }
 
-        // Lock exists. Check if it's expired; if so, try to reclaim.
-        $existing = get_option(self::OPTION_RUN_LOCK, []);
-        $expiresAt = isset($existing['expires_at']) ? (int) $existing['expires_at'] : 0;
-
-        if ($expiresAt > $now) {
-            return [
-                'acquired' => false,
-                'token' => '',
-            ];
-        }
-
-        // Expired: attempt to reclaim. (Small race possible, acceptable; token check on release protects.)
-        delete_option(self::OPTION_RUN_LOCK);
-
-        $created = add_option(self::OPTION_RUN_LOCK, $payload, '', 'no');
-        if ($created) {
-            return [
-                'acquired' => true,
-                'token' => $token,
-            ];
-        }
-
-        return [
-            'acquired' => false,
-            'token' => '',
-        ];
+        return ['acquired' => $acquired, 'token' => $acquired ? $token : ''];
     }
 
     /**
-     * Release the runner lease lock, but only if owned by the provided token.
+     * Renew an unexpired lease while it still belongs to this worker.
      *
-     * Token-guarded release prevents deleting another process's lock in case of races.
+     * @param string $token Worker lease token.
+     * @param int $ttlSeconds New lease duration in seconds.
+     * @return bool Whether the caller still owns the lease.
+     */
+    public static function renewRunLock(string $token, int $ttlSeconds): bool
+    {
+        $stored = self::readRunLock();
+        $existing = $stored !== null ? maybe_unserialize($stored) : null;
+        $now = time();
+        if ($token === '' || !is_array($existing) || ($existing['token'] ?? '') !== $token
+            || (int) ($existing['expires_at'] ?? 0) <= $now) {
+            return false;
+        }
+
+        $expiresAt = $now + max(5, $ttlSeconds);
+        return (int) $existing['expires_at'] === $expiresAt || self::replaceRunLock($stored, [
+            'token' => $token,
+            'expires_at' => $expiresAt,
+        ]);
+    }
+
+    /**
+     * Release the runner lease only if it still belongs to this worker.
      *
      * @param string $token Owner token returned by acquireRunLock().
      * @return void
      */
     public static function releaseRunLock(string $token): void
     {
+        global $wpdb;
+
         if ($token === '') {
             return;
         }
 
-        $existing = get_option(self::OPTION_RUN_LOCK, []);
-        $existingToken = isset($existing['token']) ? (string) $existing['token'] : '';
-
-        if ($existingToken !== $token) {
+        $stored = self::readRunLock();
+        $existing = $stored !== null ? maybe_unserialize($stored) : null;
+        if (!is_array($existing) || ($existing['token'] ?? '') !== $token) {
             return;
         }
 
-        delete_option(self::OPTION_RUN_LOCK);
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A late worker must not delete a reclaimed lease.
+        $wpdb->delete($wpdb->options, ['option_name' => self::OPTION_RUN_LOCK, 'option_value' => $stored], ['%s', '%s']);
+        self::forgetOptionRuntimeCache(self::OPTION_RUN_LOCK);
+    }
+
+    /**
+     * Read the lease directly for ownership-sensitive operations.
+     *
+     * @return string|null Exact stored option value, or null when absent.
+     */
+    private static function readRunLock(): ?string
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Ownership checks require the authoritative lease value.
+        return $wpdb->get_var($wpdb->prepare(
+            "SELECT option_value FROM `{$wpdb->options}` WHERE option_name = %s LIMIT 1",
+            self::OPTION_RUN_LOCK
+        ));
+    }
+
+    /**
+     * Replace the lease only if its stored value has not changed.
+     *
+     * @param string $stored Previously read serialized option value.
+     * @param array{token:string,expires_at:int} $replacement New lease.
+     * @return bool Whether the caller won the lease transition.
+     */
+    private static function replaceRunLock(string $stored, array $replacement): bool
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Compare-and-swap fences expired owners and concurrent reclaimers.
+        $updated = $wpdb->update(
+            $wpdb->options,
+            ['option_value' => maybe_serialize($replacement)],
+            ['option_name' => self::OPTION_RUN_LOCK, 'option_value' => $stored],
+            ['%s'],
+            ['%s', '%s']
+        );
+        self::forgetOptionRuntimeCache(self::OPTION_RUN_LOCK);
+
+        return $updated === 1;
     }
 
     /**
@@ -2907,7 +3050,7 @@ final class Queue
     public static function isRunLocked(): bool
     {
         $existing = get_option(self::OPTION_RUN_LOCK, []);
-        $expiresAt = isset($existing['expires_at']) ? (int) $existing['expires_at'] : 0;
+        $expiresAt = is_array($existing) ? (int) ($existing['expires_at'] ?? 0) : 0;
 
         return $expiresAt > time();
     }
@@ -2933,6 +3076,13 @@ final class Queue
             ? self::normalizeAttemptUrlList($state['urls'] ?? [])
             : self::normalizeUrlList($state['urls'] ?? []);
         $state['trusted_set'] = self::normalizeTrustedSet($state['trusted_set'] ?? []);
+        $state['fluent_forms_standalone_urls'] = self::normalizeStandaloneForms($state['fluent_forms_standalone_urls'] ?? []);
+        if (isset($state['fluent_forms_skipped_attempts'])) {
+            $state['fluent_forms_skipped_attempts'] = array_intersect_key(
+                self::normalizeTrustedSet($state['fluent_forms_skipped_attempts']),
+                $state['fluent_forms_standalone_urls']
+            );
+        }
         $state['pagination_set'] = self::normalizeTrustedSet($state['pagination_set'] ?? []);
         $state['pagination_context'] = array_intersect_key(
             self::normalizePaginationContext($state['pagination_context'] ?? []),
@@ -2991,7 +3141,7 @@ final class Queue
     /**
      * Read the companion preparing buffer from the options table.
      *
-     * @return array{run_id:string,urls:array<int,string>}
+     * @return array{run_id:string,urls:array<int,string>,fluent_forms_standalone_urls:array<string,int>}
      */
     private static function getPreparingBuffer(): array
     {
@@ -3022,6 +3172,7 @@ final class Queue
         return [
             'run_id' => sanitize_text_field((string) ($buffer['run_id'] ?? '')),
             'urls' => self::normalizeUrlList($buffer['urls'] ?? []),
+            'fluent_forms_standalone_urls' => self::normalizeStandaloneForms($buffer['fluent_forms_standalone_urls'] ?? []),
         ];
     }
 
@@ -3105,6 +3256,7 @@ final class Queue
             'run_id' => sanitize_text_field((string) ($buffer['run_id'] ?? '')),
             'urls' => self::normalizeUrlList($buffer['urls'] ?? []),
             'trusted_set' => self::normalizeTrustedSet($buffer['trusted_set'] ?? []),
+            'fluent_forms_standalone_urls' => self::normalizeStandaloneForms($buffer['fluent_forms_standalone_urls'] ?? []),
             'pagination_set' => self::normalizeTrustedSet($buffer['pagination_set'] ?? []),
             'pagination_context' => array_intersect_key(
                 self::normalizePaginationContext($buffer['pagination_context'] ?? []),
@@ -3240,6 +3392,23 @@ final class Queue
             }
         }
 
+        return $normalized;
+    }
+
+    /**
+     * Normalize the optional URL-to-form map independently of the URL-only trust set.
+     *
+     * @param mixed $forms Stored or incoming standalone routes.
+     * @return array<string,int>
+     */
+    private static function normalizeStandaloneForms($forms): array
+    {
+        $normalized = [];
+        foreach (is_array($forms) ? $forms : [] as $url => $id) {
+            if (is_string($url) && trim($url) !== '' && is_int($id) && $id > 0) {
+                $normalized[trim($url)] = $id;
+            }
+        }
         return $normalized;
     }
 
@@ -3488,7 +3657,7 @@ final class Queue
 
     private static function buildPrimaryIdentity(array $meta, string $triggerKey): array
     {
-        return [
+        $identity = [
             'label_locked' => true,
             'primary_trigger_key' => self::normalizePrimaryIdentityValue($triggerKey),
             'primary_trigger_class' => self::normalizePrimaryIdentityValue($meta['trigger_class'] ?? null),
@@ -3497,6 +3666,10 @@ final class Queue
             'primary_resolution' => self::normalizePrimaryIdentityValue($meta['resolution'] ?? null),
             'primary_reason' => self::normalizePrimaryIdentityValue($meta['reason'] ?? null),
         ];
+        if ($identity['primary_trigger_class'] === 'custom_trigger') {
+            $identity['primary_trigger_label'] = self::normalizePrimaryIdentityValue($meta['trigger_label'] ?? null);
+        }
+        return $identity;
     }
 
     /**

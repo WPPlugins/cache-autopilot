@@ -242,6 +242,36 @@ final class ContentVisibility
     }
 
     /**
+     * Resolve a published guest-cache target whose identity survives warmup canonicalization.
+     * @param \WP_Post $post Post object.
+     * @return string Eligible native permalink.
+     */
+    public static function resolvePublicCacheTargetUrl(\WP_Post $post): string
+    {
+        if ($post->post_status !== 'publish' || $post->post_password !== '') {
+            return '';
+        }
+
+        $url = self::resolvePreciseUrlForPost($post);
+        return self::isPublicCacheTargetUrl($url) ? $url : '';
+    }
+
+    /**
+     * Check whether a native permalink keeps its identity when canonicalized for warmup.
+     * @param string $url Native or translated permalink.
+     * @return bool
+     */
+    public static function isPublicCacheTargetUrl(string $url): bool
+    {
+        $parts = $url === '' ? false : wp_parse_url($url);
+        return is_array($parts) && !empty($parts['host'])
+            && in_array(strtolower($parts['scheme'] ?? ''), ['http', 'https'], true)
+            && !isset($parts['query']) && !isset($parts['fragment'])
+            && !isset($parts['user']) && !isset($parts['pass'])
+            && !self::isRejectedPreciseUrl($url);
+    }
+
+    /**
      * Resolve a deterministic warmable front-end URL for a post.
      *
      * @param \WP_Post $post Post object.

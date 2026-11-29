@@ -17,6 +17,8 @@ use Ekesto\CacheInvalidator\Support\Debug;
  */
 final class GlobalInvalidationExecutor
 {
+    private const MAX_CUSTOM_FULL_CHAIN = 8;
+
     /**
      * Request-local marker: true after GLOBAL_INVALIDATION has executed.
      *
@@ -26,6 +28,8 @@ final class GlobalInvalidationExecutor
 
     /** @var array<string,object|true> Active chain identities, retained to prevent object ID reuse. */
     private static array $fullOperations = [];
+
+    private static int $customFullOperations = 0;
 
     /** @var array<string,\Closure():array<string,mixed>> Independent full work raised during delivery. */
     private static array $deferredFullOperations = [];
@@ -69,6 +73,7 @@ final class GlobalInvalidationExecutor
     {
         self::$globalInvalidationRun = false;
         self::$fullOperations = [];
+        self::$customFullOperations = 0;
         self::$deferredFullOperations = [];
     }
 
@@ -128,6 +133,16 @@ final class GlobalInvalidationExecutor
             $baseContext['form_adapter'] ?? '',
             $baseContext['form_id'] ?? '',
         ]);
+        $customTrigger = $baseContext['trigger_kind'] === 'custom_trigger';
+        if ($customTrigger) {
+            $key .= '|custom:' . (string) ($baseContext['custom_trigger_invocation'] ?? '');
+            unset($baseContext['custom_trigger_invocation']);
+            // Deferred work can keep generating new arguments after the listener has unwound.
+            if (self::$customFullOperations >= self::MAX_CUSTOM_FULL_CHAIN) {
+                Debug::log('custom_trigger_full_chain_limit', ['hook' => $baseContext['global_trigger_hook'] ?? '']);
+                return self::buildOutcomePayload('skipped_reentrant_full_invalidation', $adapter, $baseContext, [], [], [], false);
+            }
+        }
         if (isset(self::$fullOperations[$key])) {
             $skipOutcome = self::buildOutcomePayload(
                 'skipped_reentrant_full_invalidation',
@@ -144,6 +159,9 @@ final class GlobalInvalidationExecutor
 
         $defer = self::isFullInvalidationActive();
         self::$fullOperations[$key] = $operation ?? true;
+        if ($customTrigger) {
+            ++self::$customFullOperations;
+        }
         if ($defer) {
             self::$deferredFullOperations[$key] = static function () use (
                 $adapter, $resolver, $triggerLanguage, $reason, $baseContext, $requirePurge
@@ -160,6 +178,7 @@ final class GlobalInvalidationExecutor
                 self::completeDeferredFullInvalidations();
             } finally {
                 self::$fullOperations = [];
+                self::$customFullOperations = 0;
             }
         }
     }
@@ -286,6 +305,8 @@ final class GlobalInvalidationExecutor
      * @param array<int,mixed>               $urls Target URLs.
      * @param string                         $reason Invalidation reason.
      * @param array<string,mixed>            $context Trigger context payload.
+     * @param string[]                       $exactUrls Validated URLs outside language expansion.
+     * @param bool                           $publicPostSelection Only purge eligible public post targets.
      * @return array<string,mixed>
      */
     public static function executeGlobalTargeted(
@@ -295,7 +316,9 @@ final class GlobalInvalidationExecutor
         array $postIds,
         array $urls,
         string $reason,
-        array $context = []
+        array $context = [],
+        array $exactUrls = [],
+        bool $publicPostSelection = false
     ): array {
         $reason = sanitize_key($reason);
         if ($reason === '') {
@@ -319,7 +342,7 @@ final class GlobalInvalidationExecutor
         $postIds = self::normalizePostIds($postIds);
         $urls = self::normalizeUrls($urls);
         $baseContext['post_ids'] = $postIds;
-        $baseContext['urls'] = $urls;
+        $baseContext['urls'] = array_merge($urls, $exactUrls);
 
         $normalizedTriggerLanguage = is_string($triggerLanguage) ? trim($triggerLanguage) : '';
         $effectiveTriggerLanguage = $normalizedTriggerLanguage !== '' ? $normalizedTriggerLanguage : null;
@@ -330,7 +353,9 @@ final class GlobalInvalidationExecutor
             $adapter,
             $resolver,
             $effectiveTriggerLanguage,
-            $baseContext
+            $baseContext,
+            exactUrls: $exactUrls,
+            publicPostSelection: $publicPostSelection
         );
 
         $emittedUrls = self::normalizeUrls((array) ($result['candidate_emission_urls'] ?? $result['emitted_urls'] ?? []));
@@ -827,6 +852,9 @@ final class GlobalInvalidationExecutor
         ?string $triggerLanguage
     ): array {
         $fanoutContext = $context;
+        if (($context['trigger_kind'] ?? '') === 'custom_trigger') {
+            unset($fanoutContext['custom_trigger_label']);
+        }
         $global = InvalidatorRuntime::settingsRepository()->getGlobalInvalidation();
         $fanoutContext['resolver_available'] = $resolver !== null;
         $fanoutContext['trigger_language_available'] = $triggerLanguage !== null && $triggerLanguage !== '';

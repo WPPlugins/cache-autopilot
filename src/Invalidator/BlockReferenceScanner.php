@@ -24,9 +24,15 @@ final class BlockReferenceScanner
      * @param string[] $postTypes Post types to scan.
      * @param string[] $needles LIKE needles with `%` wildcards.
      * @param bool $checkQueryError Report SQL errors even when the client returns an empty array.
+     * @param bool $publishedOnly Limit the scan to published posts.
      * @return array{post_ids:int[],scan_gap:bool}
      */
-    public static function findCandidatePostIdsByContentNeedles(array $postTypes, array $needles, bool $checkQueryError = false): array
+    public static function findCandidatePostIdsByContentNeedles(
+        array $postTypes,
+        array $needles,
+        bool $checkQueryError = false,
+        bool $publishedOnly = false
+    ): array
     {
         global $wpdb;
 
@@ -43,13 +49,14 @@ final class BlockReferenceScanner
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Placeholder lists are count-derived from fixed %s templates and all values are bound through $wpdb->prepare(); scanner reads must use live post content.
         $postTypePlaceholders = implode(',', array_fill(0, count($postTypes), '%s'));
         $needlePlaceholders = implode(' OR ', array_fill(0, count($needles), 'post_content LIKE %s'));
+        $statusCondition = $publishedOnly ? "post_status = 'publish'" : "post_status NOT IN ('auto-draft', 'inherit', 'trash')";
 
         $results = $wpdb->get_col(
             $wpdb->prepare(
                 "SELECT ID
                  FROM {$wpdb->posts}
                  WHERE post_type IN ($postTypePlaceholders)
-                   AND post_status NOT IN ('auto-draft', 'inherit', 'trash')
+                   AND $statusCondition
                    AND ($needlePlaceholders)",
                 ...array_merge($postTypes, $needles)
             )

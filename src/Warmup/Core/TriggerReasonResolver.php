@@ -25,6 +25,12 @@ final class TriggerReasonResolver
         $primaryClass = sanitize_key((string) ($details['primary_trigger_class'] ?? ''));
 
         $label = null;
+        if ($primaryClass === 'custom_trigger') {
+            $customLabel = $details['primary_trigger_label'] ?? '';
+            $label = is_string($customLabel) && trim($customLabel) !== ''
+                ? trim($customLabel)
+                : __('Custom trigger', 'cache-autopilot');
+        }
         if ($primaryClass === 'post' && $primaryEvent === 'deleted') {
             $label = self::resolveDeletedPostLabel($primaryPostType);
         }

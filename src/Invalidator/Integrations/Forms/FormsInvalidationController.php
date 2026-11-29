@@ -4,11 +4,13 @@ declare(strict_types=1);
 namespace Ekesto\CacheInvalidator\Integrations\Forms;
 
 use Ekesto\CacheInvalidator\Integrations\Caching\AdapterManager as CacheAdapterManager;
+use Ekesto\CacheInvalidator\Integrations\Forms\Adapters\FluentFormsAdapter;
 use Ekesto\CacheInvalidator\Support\Debug;
 use Ekesto\CacheInvalidator\Core\EmissionBuilder;
 use Ekesto\CacheInvalidator\Core\EmissionHelper;
 use Ekesto\CacheInvalidator\Core\GlobalInvalidationExecutor;
 use Ekesto\CacheInvalidator\Integrations\Multilingual\LanguageResolverFactory;
+use Ekesto\CacheInvalidator\Integrations\Multilingual\PatternRenderLanguageResolverInterface;
 use Ekesto\CacheInvalidator\InvalidatorRuntime;
 use Ekesto\CacheInvalidator\Core\PurgeCoordinator;
 use Ekesto\CacheInvalidator\Core\TrustDecider;
@@ -98,7 +100,25 @@ final class FormsInvalidationController
             return;
         }
 
-        $resolution = $this->resolver->resolveReferencedPostIds($adapter, $normalizedFormId, $context);
+        $strictlyTargeted = $adapter instanceof FluentFormsAdapter;
+        $state = $strictlyTargeted ? ($context[FluentFormsAdapter::STATE_CONTEXT] ?? []) : [];
+        $standalone = $strictlyTargeted
+            ? FluentFormsStandalone::targets((int) $formId, (array) ($state['before'] ?? []), (array) ($state['after'] ?? []))
+            : ['warm' => [], 'purge_only' => []];
+        try {
+            $resolution = $this->resolver->resolveReferencedPostIds($adapter, $normalizedFormId, $context);
+        } catch (\Throwable $error) {
+            if (!$strictlyTargeted) {
+                throw $error;
+            }
+            $summary['outcome'] = 'targeted_resolution_failed';
+            $summary['uncertain'] = true;
+            $this->logSummary($summary);
+            $resolution = new FormsResolutionResult([], true, true, false, 0, 0, []);
+        }
+        if ($strictlyTargeted) {
+            unset($context[FluentFormsAdapter::STATE_CONTEXT]);
+        }
         $resolutionPayload = $resolution->toArray();
         $summary['references'] = count($resolution->postIds());
         $summary['uncertain'] = $resolution->uncertain();
@@ -111,11 +131,17 @@ final class FormsInvalidationController
             ? $resolutionPayload['target_identifiers']
             : [];
 
-        if ($resolution->hasReferences()) {
+        if ($resolution->hasReferences() || $standalone['warm'] !== [] || $standalone['purge_only'] !== []) {
             $summary = array_merge(
                 $summary,
-                $this->invalidatePreciseMatches($cacheAdapter, $adapter, $normalizedFormId, $resolution, $context)
+                $this->invalidatePreciseMatches($cacheAdapter, $adapter, $normalizedFormId, $resolution, $context, $standalone)
             );
+            $this->logSummary($summary);
+            return;
+        }
+
+        if ($strictlyTargeted) {
+            $summary['outcome'] = $resolution->uncertain() ? 'targeted_resolution_uncertain' : 'no_references_no_uncertainty';
             $this->logSummary($summary);
             return;
         }
@@ -158,13 +184,14 @@ final class FormsInvalidationController
     }
 
     /**
-     * Purge precise post references for a changed form.
+     * Purge precise embedded consumers and standalone routes for a changed form.
      *
      * @param \Ekesto\CacheInvalidator\Integrations\Caching\CacheAdapterInterface $cacheAdapter Cache adapter.
      * @param FormAdapterInterface                                        $adapter Form adapter.
      * @param string                                                      $formId Form ID.
      * @param FormsResolutionResult                                       $resolution Resolver result.
      * @param array<string,mixed>                                         $context Event context.
+     * @param array{warm:array<string,int>,purge_only:string[]}            $standalone Exact standalone targets.
      * @return array<string,mixed> Summary payload for the event log line.
      */
     private function invalidatePreciseMatches(
@@ -172,27 +199,15 @@ final class FormsInvalidationController
         FormAdapterInterface $adapter,
         string $formId,
         FormsResolutionResult $resolution,
-        array $context
+        array $context,
+        array $standalone
     ): array {
         $postIds = $resolution->postIds();
-        if (empty($postIds)) {
-            return [
-                'outcome' => 'precise_skipped_no_post_ids',
-                'target_ids' => 0,
-                'groups' => 0,
-                'emitted_urls' => 0,
-                'purged_urls_directly' => 0,
-                'purge_skipped_urls' => 0,
-                'intent' => 'presentation',
-                'resolution' => 'global_targeted',
-                'fallback' => false,
-                'fallback_reason' => '',
-            ];
-        }
+        $standaloneUrls = array_keys($standalone['warm']);
 
         $resolver = LanguageResolverFactory::create();
         $result = PurgeCoordinator::prepareTargets(
-            $postIds,
+            $resolution->fanoutPostIds(),
             [],
             $cacheAdapter,
             $resolver,
@@ -204,19 +219,46 @@ final class FormsInvalidationController
                 'reason' => 'form_change',
                 'trigger_post_id' => 0,
                 'trigger_post_type' => '',
-            ]
+            ],
+            $standalone['purge_only'],
+            $standaloneUrls
         );
+        $plan = $result;
         $emittedUrls = $result['candidate_emission_urls'] ?? $result['emitted_urls'] ?? [];
+        if ($resolver instanceof PatternRenderLanguageResolverInterface && $resolution->exactPatternTargets() !== []) {
+            // Direct discovery may already cover a pattern URL through language fanout.
+            $covered = array_fill_keys($result['post_urls'], true);
+            $targets = array_filter(
+                $resolution->exactPatternTargets(),
+                static fn(array $target): bool => !isset($covered[$target['url']])
+            );
+            if ($targets !== []) {
+                $exact = PurgeCoordinator::prepareExactPatternTargets($targets, $cacheAdapter, $resolver);
+                $plan = PurgeCoordinator::combinePrepared([$result, $exact]);
+                $emittedUrls = array_values(array_unique(array_merge($emittedUrls, $exact['candidate_emission_urls'])));
+            }
+        }
+        $pending = !empty($plan['delivery_pending']);
         $emittedCount = count($emittedUrls);
         $purgedDirectCount = count($result['purged_urls_directly'] ?? []);
         $purgeSkippedCount = count($result['purge_skipped_urls'] ?? []);
 
         if (empty($emittedUrls)) {
+            $purgeOnly = $standalone['purge_only'] !== [];
+            $accepted = $purgeOnly && PurgeCoordinator::submitPrepared($plan, [], [], true);
+            $outcome = 'precise_noop';
+            if ($accepted && $pending) {
+                $outcome = 'precise_delivery_pending';
+            } elseif ($purgeOnly && $pending) {
+                $outcome = 'precise_delivery_failed';
+            } elseif ($purgedDirectCount > 0) {
+                $outcome = 'precise_purge_only';
+            }
             return [
-                'outcome' => 'precise_noop',
+                'outcome' => $outcome,
                 'target_ids' => count($postIds),
                 'groups' => 0,
-                'emitted_urls' => !empty($result['delivery_pending']) ? 0 : $emittedCount,
+                'emitted_urls' => $pending ? 0 : $emittedCount,
                 'purged_urls_directly' => $purgedDirectCount,
                 'purge_skipped_urls' => $purgeSkippedCount,
                 'intent' => 'presentation',
@@ -251,9 +293,14 @@ final class FormsInvalidationController
             'fallback_reason' => '',
             'synchronous_targeted_resolution' => true,
             'trusted_urls' => TrustDecider::trustedUrlsFromOriginUrls([
-                TrustDecider::ORIGIN_STRUCTURAL_TARGETS => $emittedUrls,
+                TrustDecider::ORIGIN_STRUCTURAL_TARGETS => array_values(array_diff($emittedUrls, $standaloneUrls)),
+                TrustDecider::ORIGIN_FLUENT_FORMS_STANDALONE => array_values(array_intersect($emittedUrls, $standaloneUrls)),
             ]),
         ];
+        if ($standalone['warm'] !== [] || $standalone['purge_only'] !== []) {
+            $eventContext[FluentFormsStandalone::URLS_CONTEXT] = $standalone['warm'];
+            $eventContext[FluentFormsStandalone::PURGE_ONLY_CONTEXT] = $standalone['purge_only'];
+        }
         Debug::verbose('[ECI] untrusted origin', [
             'origin' => 'derived',
             'reason' => 'forms_precise',
@@ -265,14 +312,14 @@ final class FormsInvalidationController
 
         $emissionPayload = EmissionBuilder::build((array) ($eventContext['trusted_urls'] ?? []), $emittedUrls);
         $eventContext['trusted_urls'] = $emissionPayload['trusted_urls'];
-        $accepted = PurgeCoordinator::submitPrepared($result, $emissionPayload['urls'], $eventContext);
+        $accepted = PurgeCoordinator::submitPrepared($plan, $emissionPayload['urls'], $eventContext);
 
         return [
-            'outcome' => !empty($result['delivery_pending']) ? ($accepted ? 'precise_delivery_pending' : 'precise_delivery_failed') : 'precise_emitted',
+            'outcome' => $pending ? ($accepted ? 'precise_delivery_pending' : 'precise_delivery_failed') : 'precise_emitted',
             'candidate_url_count' => $emittedCount,
             'target_ids' => count($postIds),
             'groups' => 0,
-            'emitted_urls' => !empty($result['delivery_pending']) ? 0 : $emittedCount,
+            'emitted_urls' => $pending ? 0 : $emittedCount,
             'purged_urls_directly' => $purgedDirectCount,
             'purge_skipped_urls' => $purgeSkippedCount,
             'intent' => 'presentation',

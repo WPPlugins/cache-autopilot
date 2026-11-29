@@ -13,6 +13,9 @@ final class FormsResolutionResult
      */
     private array $postIds;
 
+    /** @var array<int,array{post_id:int,language:string,url:string}> */
+    private array $exactPatternTargets;
+
     private bool $uncertain;
 
     private bool $uncertainDueToScanGap;
@@ -36,7 +39,7 @@ final class FormsResolutionResult
     /**
      * Build a result object.
      *
-     * @param int[]    $postIds Matched post IDs.
+     * @param int[]    $postIds Matched post IDs that use ordinary language fanout.
      * @param bool     $uncertain Uncertainty aggregate.
      * @param bool     $uncertainDueToScanGap Scan gap uncertainty.
      * @param bool     $uncertainDueToMetaTooLarge Meta size uncertainty.
@@ -44,6 +47,7 @@ final class FormsResolutionResult
      * @param int      $candidatesScanned Candidate count actually scanned.
      * @param string[] $fieldsScanned Fields scanned across candidates.
      * @param string[] $targetIdentifiers Target identifiers used for matching.
+     * @param array<int,array{post_id:int,language:string,url:string}> $exactPatternTargets Consumers verified in a specific render language.
      */
     public function __construct(
         array $postIds,
@@ -53,9 +57,11 @@ final class FormsResolutionResult
         int $candidatesTotal,
         int $candidatesScanned,
         array $fieldsScanned,
-        array $targetIdentifiers = []
+        array $targetIdentifiers = [],
+        array $exactPatternTargets = []
     ) {
         $this->postIds = array_values(array_unique(array_filter(array_map('absint', $postIds), static fn(int $id): bool => $id > 0)));
+        $this->exactPatternTargets = $exactPatternTargets;
         $this->uncertain = $uncertain;
         $this->uncertainDueToScanGap = $uncertainDueToScanGap;
         $this->uncertainDueToMetaTooLarge = $uncertainDueToMetaTooLarge;
@@ -72,7 +78,27 @@ final class FormsResolutionResult
      */
     public function postIds(): array
     {
+        return array_values(array_unique(array_merge($this->postIds, array_column($this->exactPatternTargets, 'post_id'))));
+    }
+
+    /**
+     * Return matched IDs that use ordinary language fanout.
+     *
+     * @return int[]
+     */
+    public function fanoutPostIds(): array
+    {
         return $this->postIds;
+    }
+
+    /**
+     * Return pattern consumers with verified language and permalink.
+     *
+     * @return array<int,array{post_id:int,language:string,url:string}>
+     */
+    public function exactPatternTargets(): array
+    {
+        return $this->exactPatternTargets;
     }
 
     /**
@@ -82,7 +108,7 @@ final class FormsResolutionResult
      */
     public function hasReferences(): bool
     {
-        return !empty($this->postIds);
+        return $this->postIds !== [] || $this->exactPatternTargets !== [];
     }
 
     /**

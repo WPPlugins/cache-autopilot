@@ -4,7 +4,7 @@ Tags: cache, cache purge, preload, cache clearing, performance
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.5.13
+Stable tag: 1.6.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -42,17 +42,17 @@ Cache Autopilot resolves those connections and refreshes the affected cached pag
 
 = What you get with Cache Autopilot Free =
 
-Cache Autopilot Free is fully usable on its own — it is not a trial.
+Cache Autopilot Free is fully usable on its own — upgrade when you need more.
 
 * **Gutenberg & block theme support** — Site Editor templates, template parts, synced patterns, Navigation and global styles. [Learn more](https://wpcacheautopilot.com/docs/supported-integrations/#gutenberg)
 * **WooCommerce support** — products, variations, Shop, product categories and tags, grouped products, upsells and related storefront targets. [Learn more](https://wpcacheautopilot.com/docs/supported-integrations/#woocommerce)
 * **Posts and custom post types** — refresh changed singular content and configured target pages.
 * **Archive targeting & pagination** — independently refresh post type, taxonomy and native Post date archives, with optional paginated archive pages. [Archive settings](https://wpcacheautopilot.com/docs/cache-invalidator/#post-type-archive) · [Pagination behavior](https://wpcacheautopilot.com/docs/cache-invalidator/#paginated-archive-warmup)
-* **Form plugin support** — automatically find pages using changed Contact Form 7, WPForms, Gravity Forms and Ninja Forms. [Learn more](https://wpcacheautopilot.com/docs/supported-integrations/#form-plugins-compatibility)
+* **Form plugin support** — automatically refresh pages using Contact Form 7, WPForms, Gravity Forms, Ninja Forms and Fluent Forms, including forms inside synced patterns and standalone Fluent Forms pretty URLs. [Learn more](https://wpcacheautopilot.com/docs/supported-integrations/#form-plugins-compatibility)
 * **Site-wide WordPress changes** — menus, widgets, Customizer changes, theme changes and relevant WordPress settings.
 * **Classic themes and custom layouts** — standard content works automatically; targeting and developer filters cover custom setups.
 * **Manual targeting** — explicitly choose pages or post types that should refresh when content changes.
-* **Developer filters** — map post, option, widget/sidebar, meta and custom changes to affected frontend pages. [Developer reference](https://wpcacheautopilot.com/docs/developer-reference/#filters)
+* **Developer filters** — map post, option, widget and meta changes to affected pages, or trigger cache refreshes from custom WordPress actions, including standalone URLs. [Developer reference](https://wpcacheautopilot.com/docs/developer-reference/#filters)
 * **Background cache preload** — purged pages are rebuilt through paced HTTP requests instead of being left cold. [Warmup and pacing](https://wpcacheautopilot.com/docs/cache-warmup/#batch-execution-and-pacing)
 
 = Supported cache plugins =
@@ -195,9 +195,21 @@ Where precise targeting cannot be resolved safely, Cache Autopilot can fall back
 
 = Can developers extend Cache Autopilot for custom WordPress setups? =
 
-Yes. Free includes filters for post changes, options, widgets/sidebars, metadata, archives and custom workflows. PRO adds relationship and multilingual extension points.
+Yes. Free includes filters for post changes, options, widgets, metadata and archives. Developers can also connect custom WordPress actions to cache refreshes, targeting specific pages, post types or standalone URLs.
+
+PRO adds relationship and multilingual extension points.
 
 [See the Developer Reference](https://wpcacheautopilot.com/docs/developer-reference/#filters).
+
+= Does Cache Autopilot support WordPress form plugins? =
+
+Yes. Contact Form 7, WPForms, Gravity Forms, Ninja Forms and Fluent Forms are supported in Cache Autopilot Free, without additional configuration.
+
+When a form changes, affected pages are automatically refreshed, including forms embedded through shortcodes, Gutenberg blocks, synced patterns and supported Page Builders.
+
+Fluent Forms PRO standalone pages with pretty URLs are also supported, even outside the XML sitemap.
+
+[See form plugin compatibility](https://wpcacheautopilot.com/docs/supported-integrations/#form-plugins-compatibility).
 
 == Documentation ==
 
@@ -220,19 +232,16 @@ Yes. Free includes filters for post changes, options, widgets/sidebars, metadata
 
 Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.
 
-= 1.5.13 =
+= 1.6.0 =
 
-*Release Date 23rd November 2026*
+*Release Date 29th November 2026*
 
-* Compatibility: Cache Autopilot now requires WordPress 6.6 or newer.
-* Compatibility: Tested with WordPress 7.2 (RC2), including full Free and PRO regression testing.
-* Compatibility: Updated the WordPress libraries used by Cache Invalidator and Cache Warmup and fixed the display of error icons on both settings screens.
-* Compatibility: WP Rocket – Improved compatibility with version 3.24.2 for manual URL purges, content updates, and language-specific cache clears.
-* Fix: Editorial Notes and reactions no longer trigger unnecessary frontend cache purges.
-* Fix: Synced-pattern references containing JSON whitespace are now detected correctly.
-* Fix: Synced-pattern changes now refresh affected archive URLs, even when no individual pages are resolved.
-* Enhancement: Synced-pattern resolution now detects database query failures and applies the configured fallback instead of proceeding with incomplete results.
-* Enhancement: WordPress.org Plugin Check compatibility, resolving all reported errors and warnings.
-* [PRO] Fix: ACF relationship changes now correctly refresh affected WordPress Pages, including during background processing.
+* New: [Fluent Forms integration (Free and PRO)](https://wpcacheautopilot.com/docs/supported-integrations/#fluent-forms), including embedded forms and standalone pretty URLs, with automatic handling of URL changes and access restrictions.
+* New: Form changes now refresh pages using the affected form through synced patterns, including nested synced patterns.
+* New: Developer filter [`ekesto_ci_custom_triggers`](https://wpcacheautopilot.com/docs/developer-reference/#filter-ekesto_ci_custom_triggers) to trigger cache refreshes from custom WordPress actions, with support for post IDs, post types, standalone URLs, global refreshes and custom Warmup Log labels.
+* Improvement: More reliable detection of form references in supported Page Builder content across all supported form plugins.
+* Fix: Deleting a Contact Form 7 form now correctly refreshes pages referencing its hash-based identifiers.
+* Fix: Full cache warmups can resume after an interruption during preparation and retain queued pages.
+* Fix: Changing the URL slug of a published custom post now clears the old URL on cache plugins that support individual URL purges and preloads the new URL without waiting for a sitemap update.
 
 [View the full changelog](https://ekesto.github.io/cache-autopilot-site/docs/changelog/cache-autopilot/)

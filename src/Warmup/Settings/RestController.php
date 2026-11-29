@@ -951,7 +951,7 @@ final class RestController
 
         $neutralNotWarmed = 0;
         foreach (self::extractLogEventRows($details) as $eventRow) {
-            if (in_array(($eventRow['result'] ?? ''), ['pagination_not_found', 'skipped_woocommerce_page'], true)) {
+            if (in_array(($eventRow['result'] ?? ''), ['pagination_not_found', 'skipped_woocommerce_page', 'skipped_unavailable_form'], true)) {
                 $neutralNotWarmed++;
             }
         }

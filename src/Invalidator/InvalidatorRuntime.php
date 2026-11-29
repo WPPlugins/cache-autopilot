@@ -206,6 +206,7 @@ final class InvalidatorRuntime
             \Ekesto\CacheInvalidator\Core\InvalidationEngine::class,
             \Ekesto\CacheInvalidator\Listeners\TaxonomyInvalidationListener::class,
             \Ekesto\CacheInvalidator\Listeners\PresentationInvalidationListener::class,
+            \Ekesto\CacheInvalidator\Listeners\CustomTriggerListener::class,
             \Ekesto\CacheInvalidator\Listeners\SystemInvalidationListener::class,
             \Ekesto\CacheInvalidator\Listeners\CommentInvalidationListener::class,
             \Ekesto\CacheInvalidator\Listeners\MetaChangeInvalidationListener::class,

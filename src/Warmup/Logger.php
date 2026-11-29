@@ -609,6 +609,7 @@ final class Logger
             'primary_trigger_key',
             'primary_trigger_class',
             'primary_trigger_event',
+            'primary_trigger_label',
             'primary_trigger_post_type',
             'primary_resolution',
             'primary_reason',

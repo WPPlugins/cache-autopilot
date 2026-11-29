@@ -9,6 +9,7 @@ use Ekesto\CacheWarmup\Integrations\InvalidatorAdapterGate;
 use Ekesto\CacheWarmup\Integrations\InvalidatorArchivePaginationBridge;
 use Ekesto\CacheWarmup\Integrations\InvalidatorDateArchiveBridge;
 use Ekesto\CacheInvalidator\Integrations\Caching\LiteSpeedNativeFullPurge;
+use Ekesto\CacheInvalidator\Integrations\Forms\FluentFormsStandalone;
 use Ekesto\CacheWarmup\Settings\Repository;
 use Ekesto\CacheWarmup\Settings\SitemapSnapshotService;
 use Ekesto\CacheWarmup\Warmup\TargetedBrotliTransport;
@@ -30,6 +31,12 @@ final class Runner
 
     /** Per-request warmup timeout on local development environments (seconds). */
     private const WARMUP_TIMEOUT_LOCAL = 3;
+
+    /** Maximum idle lifetime of a full preparation worker's lease in seconds. */
+    private const PREPARATION_LEASE_SECONDS = 120;
+
+    /** Minimum interval between preparation lease writes in seconds. */
+    private const PREPARATION_RENEWAL_SECONDS = 20;
 
     /** Whether this cron request already deferred one full-run kick to shutdown. */
     private static bool $deferredFullKickRegistered = false;
@@ -113,7 +120,6 @@ final class Runner
             self::stopActiveRunForUnavailableAdapter();
             return;
         }
-
         // Prevent overlapping executions across concurrent PHP requests (server cron overlap, manual kick overlap).
         // Read settings once before any decisions.
         $throttle = Repository::getInt('advanced.throttle_seconds', Settings::DEFAULT_THROTTLE_SECONDS);
@@ -140,8 +146,9 @@ final class Runner
             ]);
         }
 
-        // Lease calculation uses final $maxBatch value (which may have been auto-computed).
-        $leaseSeconds = (int) $maxBatch + (int) $timeout + 15;
+        $batchLeaseSeconds = $maxBatch + $timeout + 15;
+        $preparing = Queue::isPreparingFullState($stateBeforeGate);
+        $leaseSeconds = $preparing ? self::PREPARATION_LEASE_SECONDS : $batchLeaseSeconds;
 
         $lock = Queue::acquireRunLock($leaseSeconds);
         if (!$lock['acquired']) {
@@ -152,9 +159,8 @@ final class Runner
         $lockToken = $lock['token'];
 
         try {
-            $state = $expectedRunId !== ''
-                ? Queue::getAuthoritativeState()
-                : Queue::get();
+            // Intake or a prior worker may have changed the queue before this lease was acquired.
+            $state = Queue::getAuthoritativeState();
             if ($expectedRunId !== '' && (string) ($state['run_id'] ?? '') !== $expectedRunId) {
                 Debug::log('Runner skipped superseded immediate kick', [
                     'expected_run_id' => $expectedRunId,
@@ -164,7 +170,10 @@ final class Runner
             }
 
             if (Queue::isPreparingFullState($state)) {
-                $state = self::prepareFullRun($state);
+                $preparing = true;
+                // A single WP-Cron event has already been consumed when the worker starts.
+                self::scheduleNextRun(30);
+                $state = self::prepareFullRun($state, $lockToken);
             }
 
             if (Queue::hasActiveRun($state, 'single')) {
@@ -189,6 +198,9 @@ final class Runner
             if ($runId === '') {
                 return;
             }
+            if ($preparing && !Queue::renewRunLock($lockToken, $batchLeaseSeconds)) {
+                return;
+            }
 
             if ((string) ($state['mode'] ?? '') === 'single') {
                 Logger::syncTargetedUpdateMeta(
@@ -201,6 +213,11 @@ final class Runner
             Logger::transitionPendingToRunning($runId);
             self::processRunningQueue($state, $perBatch, $throttle, $maxBatch, $timeout);
 
+        } catch (PreparationLeaseLost) {
+            Debug::warn('PREPARE_ABORT', [
+                'run_id' => (string) ($state['run_id'] ?? ''),
+                'reason' => 'worker_lease_lost',
+            ]);
         } finally {
             Queue::releaseRunLock($lockToken);
         }
@@ -354,9 +371,10 @@ final class Runner
      * revalidate -> atomic commit -> logger transition.
      *
      * @param array<string,mixed> $state Current queue state.
+     * @param string $lockToken Current worker lease token.
      * @return array<string,mixed> Latest queue state after preparation attempt.
      */
-    private static function prepareFullRun(array $state): array
+    private static function prepareFullRun(array $state, string $lockToken): array
     {
         if (!Queue::isPreparingFullState($state)) {
             return $state;
@@ -367,6 +385,19 @@ final class Runner
         $intentInputs = isset($state['intent_inputs']) && is_array($state['intent_inputs'])
             ? $state['intent_inputs']
             : [];
+
+        $renewAt = 0;
+        $checkpoint = static function () use ($lockToken, &$renewAt): void {
+            $now = time();
+            if ($now < $renewAt) {
+                return;
+            }
+            if (!Queue::renewRunLock($lockToken, self::PREPARATION_LEASE_SECONDS)) {
+                throw new PreparationLeaseLost();
+            }
+            $renewAt = $now + self::PREPARATION_RENEWAL_SECONDS;
+        };
+        $checkpoint();
 
         if ($runId === '' || $intentSignature === '' || $intentInputs === []) {
             Debug::warn('PREPARE_ABORT', [
@@ -386,9 +417,8 @@ final class Runner
             'cleared_stale_buffer' => $clearedStaleBuffer,
         ]);
 
-        Queue::touchPreparingActivity($runId, $intentSignature);
-
-        $plan = self::buildPreparationPlan($intentInputs, $runId, $intentSignature);
+        $plan = self::buildPreparationPlan($intentInputs, $checkpoint);
+        $checkpoint();
         if ($plan['urls'] === []) {
             Debug::warn('PREPARE_ABORT', [
                 'run_id' => $runId,
@@ -405,7 +435,7 @@ final class Runner
             'source' => $plan['prepare_source'],
         ]);
 
-        $freshState = Queue::get();
+        $freshState = Queue::getAuthoritativeState();
         if (
             !Queue::isPreparingFullState($freshState)
             || (string) ($freshState['run_id'] ?? '') !== $runId
@@ -419,10 +449,10 @@ final class Runner
             return $freshState;
         }
 
-        $pendingPriorityUrls = Queue::getPreparingPendingUrls($freshState);
+        $pendingTargets = Queue::getPreparingPendingTargets($freshState);
         $manualExclusions = Repository::normalizeManualExclusions($intentInputs['manual_exclusions'] ?? []);
         $mergedPlan = self::mergePendingPriorityUrls(
-            $pendingPriorityUrls,
+            $pendingTargets['urls'],
             $plan['urls'],
             $manualExclusions
         );
@@ -437,7 +467,6 @@ final class Runner
             $mergedPlan['pending_urls'],
             $mergedPlan['planned_urls']
         );
-
         $dateArchiveTrustedUrls = array_fill_keys(
             array_values(array_intersect($plan['date_archive_urls'], $preparedUrls)),
             true
@@ -465,17 +494,29 @@ final class Runner
         $freshState['status'] = 'running';
         $freshState['pending_priority_urls'] = [];
         $freshState['prepare_source'] = $plan['prepare_source'];
+        $preparedUrlSet = array_fill_keys($preparedUrls, true);
+        $freshState['fluent_forms_standalone_urls'] = array_intersect_key(
+            array_replace($freshState['fluent_forms_standalone_urls'] ?? [], $pendingTargets['fluent_forms_standalone_urls']),
+            $preparedUrlSet
+        );
         $freshState['trusted_set'] = $existingTrustedSet + $dateArchiveTrustedUrls;
         $freshState['trusted_set'] += $paginationSet;
+        foreach ($freshState['fluent_forms_standalone_urls'] as $url => $formId) {
+            $freshState['trusted_set'][$url] = true;
+        }
         $freshState['pagination_set'] = array_intersect_key(
             array_diff_key($existingPaginationSet + $paginationSet, $pendingNormalSet),
-            array_fill_keys($preparedUrls, true)
+            $preparedUrlSet
         );
+        unset($preparedUrlSet);
         $freshState['pagination_context'] = array_intersect_key(
             $existingPaginationContext + $plan['pagination_context'],
             $freshState['pagination_set']
         );
         $freshState['last_activity'] = time();
+        if (!Queue::renewRunLock($lockToken, self::PREPARATION_LEASE_SECONDS)) {
+            throw new PreparationLeaseLost();
+        }
         if (!Queue::setIfRunOwned($runId, $freshState)) {
             Debug::warn('PREPARE_ABORT', [
                 'run_id' => $runId,
@@ -699,6 +740,13 @@ final class Runner
                     'result' => 'skipped_woocommerce_page',
                 ];
                 $skipped++;
+            } elseif (isset($state['fluent_forms_standalone_urls'][$url])
+                && !FluentFormsStandalone::isWarmable($url, $state['fluent_forms_standalone_urls'][$url])) {
+                $result = [
+                    'url' => $url,
+                    'result' => 'skipped_unavailable_form',
+                ];
+                $skipped++;
             } elseif (!$isTrusted && $membership === false) {
                 Debug::verbose('runner_prune_decision', [
                     'run_id' => $runId,
@@ -751,6 +799,7 @@ final class Runner
             if (in_array(($result['result'] ?? ''), [
                 'skipped_woocommerce_page',
                 'skipped_membership_miss',
+                'skipped_unavailable_form',
                 'pagination_not_found',
             ], true)) {
                 // Neutral outcomes advance the queue without counting as warm or failed.
@@ -763,6 +812,13 @@ final class Runner
             $processed++;
             $newCursor = $idx + 1;
             $state['cursor'] = $newCursor;
+            if ($runMode === 'single' && isset($state['fluent_forms_standalone_urls'][$url])) {
+                if (($result['result'] ?? '') === 'skipped_unavailable_form') {
+                    $state['fluent_forms_skipped_attempts'][$url] = true;
+                } else {
+                    unset($state['fluent_forms_skipped_attempts'][$url]);
+                }
+            }
             if (($result['result'] ?? '') === 'pagination_not_found') {
                 $boundaryIdentity = is_array($paginationContext[$url] ?? null)
                     ? $paginationContext[$url]
@@ -1138,8 +1194,7 @@ final class Runner
      * Build the full-run plan in memory using only the captured intent snapshot.
      *
      * @param array<string,mixed> $intentInputs Planning snapshot from queue state.
-     * @param string $runId Active run identifier.
-     * @param string $intentSignature Intent signature for guarded last_activity touches.
+     * @param callable():void|null $checkpoint Optional preparation lease renewal callback.
      * @return array{
      *   urls:array<int,string>,
      *   prepare_source:string,
@@ -1150,7 +1205,7 @@ final class Runner
      *   pagination_context:array<string,array{archive_url:string,page:int}>
      * }
      */
-    private static function buildPreparationPlan(array $intentInputs, string $runId, string $intentSignature): array
+    private static function buildPreparationPlan(array $intentInputs, ?callable $checkpoint = null): array
     {
         $sitemaps = Repository::normalizeSitemapUrls($intentInputs['sitemaps'] ?? []);
         $resolvedSitemapUrls = [];
@@ -1163,20 +1218,25 @@ final class Runner
 
         if ($sitemaps !== []) {
             $resolvedSitemapUrls = self::finalizePreparedUrls(
-                Sitemap::resolveUrls($sitemaps, $sitemapProvenance),
+                Sitemap::resolveUrls($sitemaps, $sitemapProvenance, $checkpoint),
                 $intentInputs,
-                $sitemapProvenance
+                $sitemapProvenance,
+                $checkpoint
             );
         }
 
-        Queue::touchPreparingActivity($runId, $intentSignature);
+        if ($checkpoint !== null) {
+            $checkpoint();
+        }
 
         if ($resolvedSitemapUrls !== []) {
             $preparedUrls = $resolvedSitemapUrls;
         } else {
             $cachedUrls = self::finalizePreparedUrls(
                 Sitemap::getMembershipUrls(),
-                $intentInputs
+                $intentInputs,
+                [],
+                $checkpoint
             );
 
             if ($cachedUrls !== []) {
@@ -1186,7 +1246,7 @@ final class Runner
                 $preparedUrls = $cachedUrls;
                 $prepareSource = 'cached_urls';
             } else {
-                $preparedUrls = self::finalizePreparedUrls(self::getFallbackUrls(), $intentInputs);
+                $preparedUrls = self::finalizePreparedUrls(self::getFallbackUrls($checkpoint), $intentInputs, [], $checkpoint);
                 $prepareSource = 'pages_fallback';
             }
         }
@@ -1206,13 +1266,16 @@ final class Runner
                         ? $intentInputs['date_archive_levels']
                         : []
                 ),
-                $intentInputs
+                $intentInputs,
+                [],
+                $checkpoint
             );
             if ($dateArchiveUrls !== []) {
                 $preparedUrls = self::finalizePreparedUrls(
                     array_merge($preparedUrls, $dateArchiveUrls),
                     $intentInputs,
-                    $sitemapProvenance
+                    $sitemapProvenance,
+                    $checkpoint
                 );
                 $dateArchiveUrls = array_values(array_intersect($dateArchiveUrls, $preparedUrls));
             }
@@ -1225,7 +1288,9 @@ final class Runner
             $paginationTargets = InvalidatorArchivePaginationBridge::resolveTargets($paginationSettings);
             $paginationUrls = self::finalizePreparedUrls(
                 is_array($paginationTargets['urls'] ?? null) ? $paginationTargets['urls'] : [],
-                $intentInputs
+                $intentInputs,
+                [],
+                $checkpoint
             );
             $normalSet = array_fill_keys($preparedUrls, true);
             $paginationUrls = array_values(array_filter(
@@ -1238,8 +1303,6 @@ final class Runner
             );
             $preparedUrls = array_merge($preparedUrls, $paginationUrls);
         }
-
-        Queue::touchPreparingActivity($runId, $intentSignature);
 
         return [
             'urls' => $preparedUrls,
@@ -1290,14 +1353,23 @@ final class Runner
      * @param array<int,string> $urls Raw URLs from sitemap or fallback.
      * @param array<string,mixed> $intentInputs Captured intent snapshot.
      * @param array<string,array<int,string>> $provenance Canonical URL to source-document map.
+     * @param callable():void|null $checkpoint Optional preparation lease renewal callback.
      * @return array<int,string> Prepared URLs ready for pending merge.
      */
-    private static function finalizePreparedUrls(array $urls, array $intentInputs, array $provenance = []): array
+    private static function finalizePreparedUrls(
+        array $urls,
+        array $intentInputs,
+        array $provenance = [],
+        ?callable $checkpoint = null
+    ): array
     {
         $normalized = [];
         $seen = [];
 
         foreach ($urls as $url) {
+            if ($checkpoint !== null) {
+                $checkpoint();
+            }
             $canon = Sitemap::canonicalizeUrl((string) $url);
             if ($canon === '' || isset($seen[$canon])) {
                 continue;
@@ -1311,7 +1383,7 @@ final class Runner
             return [];
         }
 
-        $normalized = PriorityFilter::applyPrioritiesFromSnapshot($normalized, $intentInputs, $provenance);
+        $normalized = PriorityFilter::applyPrioritiesFromSnapshot($normalized, $intentInputs, $provenance, $checkpoint);
 
         $manualExclusions = Repository::normalizeManualExclusions($intentInputs['manual_exclusions'] ?? []);
         if ($manualExclusions !== []) {
@@ -1431,9 +1503,10 @@ final class Runner
     /**
      * Build the fallback URL list used when sitemap resolution fails.
      *
+     * @param callable():void|null $checkpoint Optional preparation lease renewal callback.
      * @return array<int,string> Canonicalized fallback URLs.
      */
-    private static function getFallbackUrls(): array
+    private static function getFallbackUrls(?callable $checkpoint = null): array
     {
         $query = new \WP_Query([
             'post_type' => 'page',
@@ -1448,6 +1521,9 @@ final class Runner
 
         $urls = [];
         foreach ($query->posts as $post) {
+            if ($checkpoint !== null) {
+                $checkpoint();
+            }
             $permalink = get_permalink($post->ID);
             if (!$permalink) {
                 continue;

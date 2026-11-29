@@ -5,13 +5,13 @@ namespace Ekesto\CacheInvalidator\Integrations\Builders\Adapters;
 
 use Ekesto\CacheInvalidator\BuilderUsageHint;
 use Ekesto\CacheInvalidator\Integrations\Builders\BuilderInterface;
-use Ekesto\CacheInvalidator\Integrations\Builders\UsageContainerCapableInterface;
+use Ekesto\CacheInvalidator\Integrations\Builders\EntityIndependentUsageHintProviderInterface;
 use Ekesto\CacheInvalidator\ContentVisibility;
 
 /**
  * Elementor builder detection and field selection.
  */
-final class ElementorBuilder implements BuilderInterface, UsageContainerCapableInterface
+final class ElementorBuilder implements BuilderInterface, EntityIndependentUsageHintProviderInterface
 {
     /**
      * Return builder key.
@@ -60,13 +60,23 @@ final class ElementorBuilder implements BuilderInterface, UsageContainerCapableI
     }
 
     /**
-     * @param \WP_Post $entity
+     * Return the existing usage hints for structural callers.
+     *
+     * @param \WP_Post $entity Changed post.
      * @return BuilderUsageHint[]
      */
     public function getUsageContainerIds(\WP_Post $entity): array
     {
-        unset($entity);
+        return $this->usageHints();
+    }
 
+    /**
+     * Declare Elementor document storage independently of the changed post.
+     *
+     * @return BuilderUsageHint[]
+     */
+    public function usageHints(): array
+    {
         return [
             new BuilderUsageHint(
                 array_merge(ContentVisibility::getViewablePublicPostTypes(), ['elementor_component', 'elementor_library']),

@@ -4,7 +4,14 @@ declare(strict_types=1);
 namespace Ekesto\CacheInvalidator\Integrations\Forms;
 
 use Ekesto\CacheInvalidator\BlockReferenceScanner;
+use Ekesto\CacheInvalidator\ContentVisibility;
+use Ekesto\CacheInvalidator\Core\PurgeCoordinator;
 use Ekesto\CacheInvalidator\Integrations\Builders\BuilderDetector;
+use Ekesto\CacheInvalidator\Integrations\Forms\Adapters\ContactForm7Adapter;
+use Ekesto\CacheInvalidator\Integrations\Forms\Adapters\FluentFormsAdapter;
+use Ekesto\CacheInvalidator\Integrations\Forms\Adapters\WPFormsAdapter;
+use Ekesto\CacheInvalidator\Integrations\Structural\Core\CoreStructuralEntityClassifier;
+use Ekesto\CacheInvalidator\Integrations\Structural\Core\StructuralContainerResolver;
 use Ekesto\CacheInvalidator\Core\Config;
 use Ekesto\CacheInvalidator\Support\Debug;
 
@@ -60,24 +67,23 @@ final class FormsUsageResolver
             return new FormsResolutionResult([], true, true, false, 0, 0, [], $targetIdentifiers);
         }
 
+        $needles = array_values(array_unique(array_filter(array_map(
+            static fn($needle): string => trim((string) $needle),
+            $adapter->candidateNeedles()
+        ))));
+        if ($needles === []) {
+            return new FormsResolutionResult([], false, false, false, 0, 0, [], $targetIdentifiers);
+        }
+
+        $fluentForms = $adapter instanceof FluentFormsAdapter;
         $candidateSummary = $this->collectCandidatePostIds(
             $adapter,
             $scanPostTypes,
-            $this->resolveBuilderBridgeEntity($targetIdentifiers)
+            $needles,
+            $targetIdentifiers
         );
         $candidateIds = $candidateSummary['post_ids'];
         $scanGap = (bool) ($candidateSummary['scan_gap'] ?? false);
-
-        if (empty($candidateIds)) {
-            Debug::verbose(sprintf(
-                'forms resolver: no candidates adapter=%s form_id=%s scan_gap=%s candidates_total=%d',
-                $adapter->key(),
-                $targetFormId,
-                $scanGap ? 'yes' : 'no',
-                (int) ($candidateSummary['candidates_total'] ?? 0)
-            ));
-            return new FormsResolutionResult([], $scanGap, $scanGap, false, 0, 0, [], $targetIdentifiers);
-        }
 
         $matchedPostIds = [];
         $uncertainDueToMetaTooLarge = false;
@@ -89,6 +95,14 @@ final class FormsUsageResolver
         foreach ($candidateIds as $postId) {
             $post = get_post($postId);
             if (!$post instanceof \WP_Post) {
+                $scanGap = $scanGap || $fluentForms;
+                continue;
+            }
+            if ($post->post_status !== 'publish' || $post->post_type === 'wp_block') {
+                continue;
+            }
+            if ($fluentForms && (!ContentVisibility::isViewablePublicPostType($post->post_type)
+                || !ContentVisibility::isPubliclyViewablePost($post))) {
                 continue;
             }
 
@@ -107,7 +121,6 @@ final class FormsUsageResolver
             $uncertainDueToMetaTooLarge = $uncertainDueToMetaTooLarge || (bool) ($scanSummary['meta_too_large'] ?? false);
             $scanTexts = is_array($scanSummary['scan_texts'] ?? null) ? $scanSummary['scan_texts'] : [];
 
-            $matched = false;
             foreach ($scanTexts as $scanText) {
                 $field = (string) ($scanText['field'] ?? '');
                 $text = (string) ($scanText['text'] ?? '');
@@ -122,19 +135,29 @@ final class FormsUsageResolver
                         $matchedToken
                     ));
                     $matchedPostIds[] = (int) $post->ID;
-                    $matched = true;
                     break;
                 }
             }
-
-            if ($matched) {
-                continue;
-            }
         }
 
-        $fieldsScanned = array_values(array_unique(array_filter(array_map('strval', $fieldsScanned))));
-
-        $uncertain = $scanGap || $uncertainDueToMetaTooLarge;
+        try {
+            $patternUsage = $this->resolvePatternConsumers($adapter, $targetIdentifiers, $scanPostTypes, $needles);
+        } catch (\Throwable) {
+            Debug::warn('Forms synced-pattern resolution failed', ['adapter' => $adapter->key(), 'form_id' => $targetFormId]);
+            $patternUsage = ['post_ids' => [], 'exact_targets' => [], 'scan_gap' => true, 'uncertain' => false];
+        }
+        $scanGap = $scanGap || $patternUsage['scan_gap'];
+        $result = new FormsResolutionResult(
+            array_merge($matchedPostIds, $patternUsage['post_ids']),
+            $scanGap || $uncertainDueToMetaTooLarge || $patternUsage['uncertain'],
+            $scanGap,
+            $uncertainDueToMetaTooLarge,
+            (int) ($candidateSummary['candidates_total'] ?? 0),
+            $candidatesScanned,
+            $fieldsScanned,
+            $targetIdentifiers,
+            $patternUsage['exact_targets']
+        );
         $builderCounts = array_count_values(array_filter(array_map('strval', $builderKeys)));
         $confidenceCounts = array_count_values(array_filter(array_map('strval', $builderConfidence)));
 
@@ -142,8 +165,8 @@ final class FormsUsageResolver
             'forms resolver: done adapter=%s form_id=%s matches=%d uncertain=%s scan_gap=%s meta_too_large=%s targets=%d scanned=%d/%d',
             $adapter->key(),
             $targetFormId,
-            count($matchedPostIds),
-            $uncertain ? 'yes' : 'no',
+            count($result->postIds()),
+            $result->uncertain() ? 'yes' : 'no',
             $scanGap ? 'yes' : 'no',
             $uncertainDueToMetaTooLarge ? 'yes' : 'no',
             count($targetIdentifiers),
@@ -155,16 +178,67 @@ final class FormsUsageResolver
             'target_identifiers' => $targetIdentifiers,
         ]);
 
-        return new FormsResolutionResult(
-            $matchedPostIds,
-            $uncertain,
-            $scanGap,
-            $uncertainDueToMetaTooLarge,
-            (int) ($candidateSummary['candidates_total'] ?? 0),
-            $candidatesScanned,
-            $fieldsScanned,
-            $targetIdentifiers
-        );
+        return $result;
+    }
+
+    /**
+     * Verify form-bearing patterns, then resolve their public consumers in one structural traversal.
+     *
+     * @param FormAdapterInterface $adapter Adapter whose references are being matched.
+     * @param string[] $targetIdentifiers IDs and aliases for the changed form.
+     * @param string[] $scanPostTypes Public consumer scan scope.
+     * @param string[] $needles Adapter content prefilter needles.
+     * @return array{post_ids:int[],exact_targets:array<int,array{post_id:int,language:string,url:string}>,scan_gap:bool,uncertain:bool}
+     */
+    private function resolvePatternConsumers(
+        FormAdapterInterface $adapter,
+        array $targetIdentifiers,
+        array $scanPostTypes,
+        array $needles
+    ): array {
+        $candidates = $this->collectBaseCandidatePostIds(['wp_block'], $needles, true, Config::FORMS_MAX_CANDIDATES + 1);
+        $ids = $candidates['post_ids'];
+        if ($candidates['scan_gap'] || count($ids) > Config::FORMS_MAX_CANDIDATES) {
+            return ['post_ids' => [], 'exact_targets' => [], 'scan_gap' => true, 'uncertain' => false];
+        }
+
+        $scanGap = false;
+        $patterns = [];
+        foreach ($ids as $id) {
+            $post = get_post($id);
+            if (!$post instanceof \WP_Post) {
+                $scanGap = true;
+                continue;
+            }
+            if ($post->post_type === 'wp_block' && $post->post_status === 'publish' && $post->post_password === ''
+                && FormsReferenceMatcher::containsTargetFormIds($adapter, $post->post_content, $targetIdentifiers)
+                && CoreStructuralEntityClassifier::isSyncedPattern($post)) {
+                $patterns[] = $post;
+            }
+        }
+
+        if ($patterns === [] || $scanGap) {
+            return ['post_ids' => [], 'exact_targets' => [], 'scan_gap' => $scanGap, 'uncertain' => false];
+        }
+
+        $usage = (new StructuralContainerResolver())->resolveSyncedPatternConsumers($patterns, $scanPostTypes);
+        if ($usage['uncertain']) {
+            return [
+                'post_ids' => [],
+                'exact_targets' => [],
+                'scan_gap' => $usage['uncertain_due_to_scan_gap'],
+                'uncertain' => $usage['uncertain_due_to_context'],
+            ];
+        }
+
+        $exact = PurgeCoordinator::validateExactPatternTargets($usage['exact_post_targets'] ?? []);
+
+        return [
+            'post_ids' => isset($usage['exact_post_targets']) ? [] : ($usage['post_ids'] ?? []),
+            'exact_targets' => $exact ?? [],
+            'scan_gap' => false,
+            'uncertain' => $exact === null,
+        ];
     }
 
     /**
@@ -191,8 +265,9 @@ final class FormsUsageResolver
             }
         }
 
+        $fluentForms = $adapter instanceof FluentFormsAdapter;
         return array_values(array_unique(array_filter(array_map(
-            static fn($id): string => FormsReferenceMatcher::normalizeFormId((string) $id),
+            static fn($id): string => FormsReferenceMatcher::normalizeIdentifier((string) $id, $fluentForms),
             $targets
         ))));
     }
@@ -228,39 +303,36 @@ final class FormsUsageResolver
     }
 
     /**
-     * Collect candidate IDs via base content prefiltering plus builder bridge.
+     * Collect candidate IDs via content and builder metadata prefilters.
      *
      * @param FormAdapterInterface $adapter Adapter instance.
      * @param string[]             $scanPostTypes Post types to scan.
-     * @param \WP_Post|null        $builderBridgeEntity Changed form entity for builder hints.
+     * @param string[]             $needles Adapter content prefilter needles.
+     * @param string[]             $targetIdentifiers IDs and aliases for native form hints.
      * @return array{post_ids:int[],scan_gap:bool,candidates_total:int}
      */
     private function collectCandidatePostIds(
         FormAdapterInterface $adapter,
         array $scanPostTypes,
-        ?\WP_Post $builderBridgeEntity
+        array $needles,
+        array $targetIdentifiers
     ): array
     {
-        $needles = array_values(array_unique(array_filter(array_map(
-            static fn($needle): string => trim((string) $needle),
-            $adapter->candidateNeedles()
-        ))));
-
-        if (empty($needles) || empty($scanPostTypes)) {
-            Debug::verbose(sprintf(
-                'forms resolver candidates skipped: adapter=%s reason=%s',
-                $adapter->key(),
-                empty($needles) ? 'empty_needles' : 'empty_scan_post_types'
-            ));
-            return [
-                'post_ids' => [],
-                'scan_gap' => false,
-                'candidates_total' => 0,
-            ];
+        $baseCandidates = $this->collectBaseCandidatePostIds($scanPostTypes, $needles, $adapter instanceof FluentFormsAdapter);
+        $builderCandidates = [];
+        if (count($baseCandidates['post_ids']) <= Config::FORMS_MAX_CANDIDATES) {
+            $nativePostType = match (true) {
+                $adapter instanceof ContactForm7Adapter => 'wpcf7_contact_form',
+                $adapter instanceof WPFormsAdapter => 'wpforms',
+                default => null,
+            };
+            $builderCandidates = BuilderFormUsageScanner::findCandidatePostIds(
+                $scanPostTypes,
+                $needles,
+                Config::FORMS_MAX_CANDIDATES + 1,
+                $nativePostType === null ? null : static fn(): ?\WP_Post => self::resolveNativeFormPost($targetIdentifiers, $nativePostType)
+            );
         }
-
-        $baseCandidates = $this->collectBaseCandidatePostIds($scanPostTypes, $needles);
-        $builderCandidates = $this->collectBuilderCandidatePostIds($builderBridgeEntity, $scanPostTypes);
 
         $merged = array_values(array_unique(array_filter(array_map(
             'absint',
@@ -296,21 +368,21 @@ final class FormsUsageResolver
     }
 
     /**
-     * Resolve a changed form entity that can drive builder bridge hints.
+     * Allow an entity-dependent builder hint to inspect a verified native form post.
      *
      * @param string[] $targetIdentifiers Resolved target identifiers.
+     * @param string $nativePostType The form adapter's native post type.
      * @return \WP_Post|null
      */
-    private function resolveBuilderBridgeEntity(array $targetIdentifiers): ?\WP_Post
+    private static function resolveNativeFormPost(array $targetIdentifiers, string $nativePostType): ?\WP_Post
     {
         foreach ($targetIdentifiers as $identifier) {
-            $identifier = trim((string) $identifier);
-            if ($identifier === '' || !ctype_digit($identifier)) {
+            if (!ctype_digit($identifier) || (int) $identifier <= 0) {
                 continue;
             }
 
             $post = get_post(absint($identifier));
-            if ($post instanceof \WP_Post) {
+            if ($post instanceof \WP_Post && $post->post_type === $nativePostType) {
                 return $post;
             }
         }
@@ -323,9 +395,11 @@ final class FormsUsageResolver
      *
      * @param string[] $scanPostTypes Post types to scan.
      * @param string[] $needles Candidate needles.
+     * @param bool $checkQueryError Treat an empty result from a failed query as uncertain.
+     * @param int|null $limit Optional ordered limit for a capped scan.
      * @return array{post_ids:int[],scan_gap:bool}
      */
-    private function collectBaseCandidatePostIds(array $scanPostTypes, array $needles): array
+    private function collectBaseCandidatePostIds(array $scanPostTypes, array $needles, bool $checkQueryError, ?int $limit = null): array
     {
         global $wpdb;
 
@@ -340,6 +414,11 @@ final class FormsUsageResolver
         }
 
         $contentSql = sprintf('(%s)', implode(' OR ', $contentLikeSql));
+        $limitSql = $limit === null ? '' : 'ORDER BY p.ID ASC LIMIT %d';
+        $params = array_merge($scanPostTypes, $contentParams);
+        if ($limit !== null) {
+            $params[] = $limit;
+        }
 
         $contentMatches = $wpdb->get_col(
             $wpdb->prepare(
@@ -347,13 +426,14 @@ final class FormsUsageResolver
                  FROM {$wpdb->posts} p
                  WHERE p.post_type IN ($postTypePlaceholders)
                    AND p.post_status = 'publish'
-                   AND $contentSql",
-                ...array_merge($scanPostTypes, $contentParams)
+                   AND $contentSql
+                 $limitSql",
+                ...$params
             )
         );
         // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
-        if (!is_array($contentMatches)) {
+        if (!is_array($contentMatches) || ($checkQueryError && (string) ($wpdb->last_error ?? '') !== '')) {
             return [
                 'post_ids' => [],
                 'scan_gap' => true,
@@ -363,32 +443,6 @@ final class FormsUsageResolver
         return [
             'post_ids' => array_values(array_unique(array_filter(array_map('absint', $contentMatches)))),
             'scan_gap' => false,
-        ];
-    }
-
-    /**
-     * Collect builder candidates through the shared builder bridge.
-     *
-     * @param \WP_Post|null $builderBridgeEntity Changed form entity for builder hints.
-     * @param string[]      $scanPostTypes Post types to scan.
-     * @return array{post_ids:int[],scan_gap:bool}
-     */
-    private function collectBuilderCandidatePostIds(?\WP_Post $builderBridgeEntity, array $scanPostTypes): array
-    {
-        if (!$builderBridgeEntity instanceof \WP_Post) {
-            return [
-                'post_ids' => [],
-                'scan_gap' => false,
-            ];
-        }
-
-        $summary = BlockReferenceScanner::collectBuilderContainerIds($builderBridgeEntity, $scanPostTypes);
-
-        return [
-            'post_ids' => isset($summary['post_ids']) && is_array($summary['post_ids'])
-                ? array_values(array_unique(array_filter(array_map('absint', $summary['post_ids']))))
-                : [],
-            'scan_gap' => (bool) ($summary['scan_gap'] ?? false),
         ];
     }
 }

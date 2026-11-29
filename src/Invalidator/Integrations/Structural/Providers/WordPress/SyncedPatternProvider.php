@@ -23,7 +23,7 @@ final class SyncedPatternProvider implements StructuralContainerProviderInterfac
 
     private int $diagnosticRows = 0;
 
-    /** @var array<int,array{candidates:int[],locations:array,scan_gap:bool}> */
+    /** @var array<string,array{candidates:int[],locations:array,scan_gap:bool}> */
     private array $localizedScans = [];
 
     /**
@@ -63,36 +63,43 @@ final class SyncedPatternProvider implements StructuralContainerProviderInterfac
      * @param int $postId Structural entity ID.
      * @param PatternRenderLanguageResolverInterface|null $languageResolver Optional render-aware integration.
      * @param string|null $renderLanguage Language inherited from a nested dependency.
+     * @param string[]|null $consumerPostTypes Limit discovery to published native pattern references in these public types and wp_block.
      * @return StructuralContainerResolution
      */
     public function resolveUsage(
         int $postId,
         ?PatternRenderLanguageResolverInterface $languageResolver = null,
-        ?string $renderLanguage = null
+        ?string $renderLanguage = null,
+        ?array $consumerPostTypes = null
     ): StructuralContainerResolution {
         $post = get_post($postId);
-        if (!$post instanceof \WP_Post || !$this->supports($post)) {
+        if (!$post instanceof \WP_Post || !$this->supports($post)
+            || ($consumerPostTypes !== null && ($post->post_status !== 'publish' || $post->post_password !== ''))) {
             return new StructuralContainerResolution([], [], false, false, false);
         }
 
         if ($languageResolver !== null) {
-            return $this->resolveLocalizedUsage($post, $languageResolver, $renderLanguage);
+            return $this->resolveLocalizedUsage($post, $languageResolver, $renderLanguage, $consumerPostTypes);
         }
 
-        [$directScanPostTypes, $structuralScanPostTypes] = $this->resolveScanPostTypes();
+        [$directScanPostTypes, $structuralScanPostTypes] = $this->resolveScanPostTypes($consumerPostTypes);
         $patternIds = ObjectSiblingResolver::expandObjectIds($postId, 'wp_block');
         if (empty($patternIds) || (empty($directScanPostTypes) && empty($structuralScanPostTypes))) {
             return new StructuralContainerResolution([], [], false, false, false);
         }
 
         $needles = $this->buildRefNeedles($patternIds);
-        $directCandidates = BlockReferenceScanner::findCandidatePostIdsByContentNeedles($directScanPostTypes, $needles, true);
-        $structuralCandidates = BlockReferenceScanner::findCandidatePostIdsByContentNeedles($structuralScanPostTypes, $needles, true);
-        $adapterCandidates = BlockReferenceScanner::collectBuilderContainerIds(
-            $post,
-            array_merge($directScanPostTypes, $structuralScanPostTypes),
-            true
+        $publishedOnly = $consumerPostTypes !== null;
+        $directCandidates = $publishedOnly ? [] : BlockReferenceScanner::findCandidatePostIdsByContentNeedles($directScanPostTypes, $needles, true);
+        $structuralCandidates = BlockReferenceScanner::findCandidatePostIdsByContentNeedles(
+            $publishedOnly ? array_merge($directScanPostTypes, $structuralScanPostTypes) : $structuralScanPostTypes,
+            $needles,
+            true,
+            $publishedOnly
         );
+        $adapterCandidates = $consumerPostTypes === null
+            ? BlockReferenceScanner::collectBuilderContainerIds($post, array_merge($directScanPostTypes, $structuralScanPostTypes), true)
+            : [];
 
         $directTargetIds = [];
         $structuralReferences = [];
@@ -132,7 +139,12 @@ final class SyncedPatternProvider implements StructuralContainerProviderInterfac
 
         foreach ((array) ($structuralCandidates['post_ids'] ?? []) as $candidateId) {
             $candidate = get_post((int) $candidateId);
-            if (!$candidate instanceof \WP_Post || !ContentVisibility::hasValidResolutionStatus($candidate)) {
+            if (!$candidate instanceof \WP_Post) {
+                $uncertainDueToScanGap = $uncertainDueToScanGap || $publishedOnly;
+                continue;
+            }
+            if (!ContentVisibility::hasValidResolutionStatus($candidate)
+                || ($publishedOnly && !$this->isPublishedPatternConsumer($candidate))) {
                 continue;
             }
 
@@ -142,6 +154,9 @@ final class SyncedPatternProvider implements StructuralContainerProviderInterfac
 
             $hasReferences = true;
             if (ContentVisibility::shouldTreatAsStructuralReference($candidate)) {
+                if ($publishedOnly && $candidate->post_type !== 'wp_block') {
+                    continue;
+                }
                 $structuralReferences[] = new StructuralContainerReference((int) $candidate->ID, (string) $candidate->post_type);
                 continue;
             }
@@ -219,12 +234,14 @@ final class SyncedPatternProvider implements StructuralContainerProviderInterfac
      * @param \WP_Post $pattern Physical pattern whose content changed.
      * @param PatternRenderLanguageResolverInterface $resolver Render-aware multilingual integration.
      * @param string|null $renderLanguage Language inherited from a nested reference.
+     * @param string[]|null $consumerPostTypes Optional published native consumer scope.
      * @return StructuralContainerResolution
      */
     private function resolveLocalizedUsage(
         \WP_Post $pattern,
         PatternRenderLanguageResolverInterface $resolver,
-        ?string $renderLanguage
+        ?string $renderLanguage,
+        ?array $consumerPostTypes
     ): StructuralContainerResolution {
         $patternId = (int) $pattern->ID;
         $patternIds = $resolver->getPatternSiblingIds($patternId);
@@ -232,7 +249,8 @@ final class SyncedPatternProvider implements StructuralContainerProviderInterfac
             return new StructuralContainerResolution([], [], false, false, true, [], 'pattern_siblings_unavailable');
         }
 
-        $scan = $this->localizedScans[$patternId] ??= $this->scanLocalizedCandidates($pattern, $patternIds);
+        $scanKey = $patternId . ':' . ($consumerPostTypes === null ? '*' : implode(',', $consumerPostTypes));
+        $scan = $this->localizedScans[$scanKey] ??= $this->scanLocalizedCandidates($pattern, $patternIds, $consumerPostTypes);
         $targets = [];
         $references = [];
         $reason = '';
@@ -243,7 +261,8 @@ final class SyncedPatternProvider implements StructuralContainerProviderInterfac
                 $scanGap = true;
                 continue;
             }
-            if (!ContentVisibility::hasValidResolutionStatus($candidate)) {
+            if (!ContentVisibility::hasValidResolutionStatus($candidate)
+                || ($consumerPostTypes !== null && !$this->isPublishedPatternConsumer($candidate))) {
                 continue;
             }
 
@@ -360,18 +379,24 @@ final class SyncedPatternProvider implements StructuralContainerProviderInterfac
      *
      * @param \WP_Post $pattern Physical pattern.
      * @param int[] $patternIds Sibling IDs.
+     * @param string[]|null $consumerPostTypes Optional published native consumer scope.
      * @return array{candidates:int[],locations:array,scan_gap:bool}
      */
-    private function scanLocalizedCandidates(\WP_Post $pattern, array $patternIds): array
+    private function scanLocalizedCandidates(\WP_Post $pattern, array $patternIds, ?array $consumerPostTypes): array
     {
-        $postTypes = array_merge(...$this->resolveScanPostTypes());
-        $content = BlockReferenceScanner::findCandidatePostIdsByContentNeedles($postTypes, $this->buildRefNeedles($patternIds), true);
-        $builder = BlockReferenceScanner::collectBuilderContainerIds($pattern, $postTypes, true);
+        $postTypes = array_merge(...$this->resolveScanPostTypes($consumerPostTypes));
+        $content = BlockReferenceScanner::findCandidatePostIdsByContentNeedles(
+            $postTypes,
+            $this->buildRefNeedles($patternIds),
+            true,
+            $consumerPostTypes !== null
+        );
+        $builder = $consumerPostTypes === null ? BlockReferenceScanner::collectBuilderContainerIds($pattern, $postTypes, true) : [];
 
         return [
-            'candidates' => ContentVisibility::normalizePostIds(array_merge($content['post_ids'], $builder['post_ids'])),
-            'locations' => $builder['storage_locations_by_post_id'],
-            'scan_gap' => $postTypes === [] || $content['scan_gap'] || $builder['scan_gap'],
+            'candidates' => ContentVisibility::normalizePostIds(array_merge($content['post_ids'], $builder['post_ids'] ?? [])),
+            'locations' => $builder['storage_locations_by_post_id'] ?? [],
+            'scan_gap' => $postTypes === [] || $content['scan_gap'] || ($builder['scan_gap'] ?? false),
         ];
     }
 
@@ -407,9 +432,10 @@ final class SyncedPatternProvider implements StructuralContainerProviderInterfac
     /**
      * Resolve direct and structural scan post types.
      *
+     * @param string[]|null $consumerPostTypes Optional published native consumer scope.
      * @return array{0:string[],1:string[]}
      */
-    private function resolveScanPostTypes(): array
+    private function resolveScanPostTypes(?array $consumerPostTypes): array
     {
         $default = array_merge(
             ContentVisibility::getViewablePublicPostTypes(),
@@ -423,6 +449,11 @@ final class SyncedPatternProvider implements StructuralContainerProviderInterfac
          */
         $scanPostTypes = (array) apply_filters('ekesto_ci_pattern_scan_post_types', $default);
         $scanPostTypes = ContentVisibility::normalizePostTypes($scanPostTypes);
+
+        if ($consumerPostTypes !== null) {
+            $direct = array_filter(array_intersect($scanPostTypes, $consumerPostTypes), [ContentVisibility::class, 'isViewablePublicPostType']);
+            return [array_values($direct), ['wp_block']];
+        }
 
         $direct = [];
         $structural = [];
@@ -442,6 +473,21 @@ final class SyncedPatternProvider implements StructuralContainerProviderInterfac
             ContentVisibility::normalizePostTypes($direct),
             ContentVisibility::normalizePostTypes($structural),
         ];
+    }
+
+    /**
+     * Check whether a native pattern reference can affect published content.
+     *
+     * @param \WP_Post $post Candidate page or parent pattern.
+     * @return bool
+     */
+    private function isPublishedPatternConsumer(\WP_Post $post): bool
+    {
+        if ($post->post_status !== 'publish' || $post->post_password !== '') {
+            return false;
+        }
+
+        return $post->post_type === 'wp_block' ? $this->supports($post) : ContentVisibility::isPubliclyViewablePost($post);
     }
 
     /**

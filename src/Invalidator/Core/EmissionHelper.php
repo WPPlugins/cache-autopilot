@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Ekesto\CacheInvalidator\Core;
 
+use Ekesto\CacheInvalidator\Integrations\Forms\FluentFormsStandalone;
 use Ekesto\CacheInvalidator\Resolvers\ArchivePaginationUrlGenerator;
 use Ekesto\CacheInvalidator\Support\Debug;
 
@@ -35,6 +36,9 @@ final class EmissionHelper
     public static function prepareEmissionUrls(array $urls, array $context): array
     {
         $baseUrls = self::normalizeUrls($urls);
+        if (($context['trigger_class'] ?? '') === 'custom_trigger') {
+            unset($context['custom_trigger_label']);
+        }
 
         /**
          * Filter additional URLs to include in the invalidation emission payload.
@@ -118,10 +122,33 @@ final class EmissionHelper
      */
     public static function emitPrepared(array $urls, array $context, bool $contextCaptured = false): void
     {
+        self::dispatchPrepared($urls, $context, $contextCaptured);
+    }
+
+    /**
+     * Dispatch a prepared emission and report whether live filtering retained it.
+     *
+     * @param array<int,string> $urls Final URLs to emit.
+     * @param array<string,mixed> $context Emission context payload.
+     * @param bool $contextCaptured Whether provenance was captured by preparePayload.
+     * @param callable|null $beforeDispatch Called immediately before firing the bridge.
+     * @return bool True when the bridge was dispatched.
+     */
+    public static function dispatchPrepared(
+        array $urls,
+        array $context,
+        bool $contextCaptured = false,
+        ?callable $beforeDispatch = null
+    ): bool
+    {
         $context = self::normalizeContext($context);
         $mode = self::resolveEmissionMode($context);
 
         $finalUrls = $mode === self::GLOBAL_INVALIDATION ? [] : self::normalizeUrls($urls);
+        if ($mode !== self::GLOBAL_INVALIDATION && ($context['form_adapter'] ?? '') === 'fluent_forms'
+            && (isset($context[FluentFormsStandalone::URLS_CONTEXT]) || isset($context[FluentFormsStandalone::PURGE_ONLY_CONTEXT]))) {
+            $finalUrls = FluentFormsStandalone::filterEmission($finalUrls, $context);
+        }
         if ($mode !== self::GLOBAL_INVALIDATION && isset($context['pagination_urls']) && is_array($context['pagination_urls'])) {
             $paginationUrls = self::normalizeUrls($context['pagination_urls']);
             $paginationSet = array_fill_keys($paginationUrls, true);
@@ -140,12 +167,16 @@ final class EmissionHelper
                 'trigger_event' => (string) ($context['trigger_event'] ?? ''),
                 'reason' => 'targeted_empty_urls',
             ]);
-            return;
+            return false;
         }
 
         $canonicalContext = self::buildCanonicalContext($finalUrls, $context, $mode);
 
+        if ($beforeDispatch !== null) {
+            $beforeDispatch();
+        }
         self::dispatch($finalUrls, $canonicalContext);
+        return true;
     }
 
     /**

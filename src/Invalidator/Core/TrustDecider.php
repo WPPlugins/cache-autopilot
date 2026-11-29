@@ -27,6 +27,7 @@ final class TrustDecider
     public const ORIGIN_STRUCTURAL_TARGETS = 'structural_targets';
     public const ORIGIN_DATE_ARCHIVES = 'date_archives';
     public const ORIGIN_ARCHIVE_PAGINATION = 'archive_pagination';
+    public const ORIGIN_FLUENT_FORMS_STANDALONE = 'fluent_forms_standalone';
 
     /**
      * Determine whether URLs from one origin are trusted.
@@ -41,7 +42,8 @@ final class TrustDecider
             || $origin === self::ORIGIN_STRUCTURAL_TARGETS
             || $origin === self::ORIGIN_EDITED_TERM_ARCHIVE
             || $origin === self::ORIGIN_DATE_ARCHIVES
-            || $origin === self::ORIGIN_ARCHIVE_PAGINATION;
+            || $origin === self::ORIGIN_ARCHIVE_PAGINATION
+            || $origin === self::ORIGIN_FLUENT_FORMS_STANDALONE;
     }
 
     /**

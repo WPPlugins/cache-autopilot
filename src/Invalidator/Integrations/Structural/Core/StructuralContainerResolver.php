@@ -43,7 +43,32 @@ final class StructuralContainerResolver
             return $this->buildResult([], [], [], false, false, false, '');
         }
 
-        $languageResolver = $provider instanceof SyncedPatternProvider ? LanguageResolverFactory::create() : null;
+        return $this->resolveUsage([$post], $provider instanceof SyncedPatternProvider);
+    }
+
+    /**
+     * Resolve public content consumers of matching synced patterns in one traversal.
+     *
+     * @param \WP_Post[] $patterns Published synced patterns confirmed by the caller.
+     * @param string[] $consumerPostTypes Post types eligible for public targeting.
+     * @return array<string,mixed> Structural resolution and any exact language targets.
+     */
+    public function resolveSyncedPatternConsumers(array $patterns, array $consumerPostTypes): array
+    {
+        return $this->resolveUsage($patterns, true, $consumerPostTypes);
+    }
+
+    /**
+     * Walk reverse references starting from one or more structural entities.
+     *
+     * @param \WP_Post[] $roots Starting entities.
+     * @param bool $patternRoots Whether the roots are synced patterns.
+     * @param string[]|null $patternConsumerPostTypes Limit traversal to synced patterns and these public types, or null for ordinary structural resolution.
+     * @return array<string,mixed> Structural resolution and any exact language targets.
+     */
+    private function resolveUsage(array $roots, bool $patternRoots, ?array $patternConsumerPostTypes = null): array
+    {
+        $languageResolver = $patternRoots ? LanguageResolverFactory::create() : null;
         $patternResolver = $languageResolver instanceof PatternRenderLanguageResolverInterface ? $languageResolver : null;
         $exactPostTargets = [];
         $directTargetIds = [];
@@ -56,11 +81,14 @@ final class StructuralContainerResolver
         $processedCount = 0;
         $traversalCap = $this->resolveTraversalCap();
 
-        $pending = [new StructuralContainerReference((int) $post->ID, (string) $post->post_type)];
+        $pending = [];
+        $queued = [];
+        foreach ($roots as $root) {
+            $reference = new StructuralContainerReference((int) $root->ID, (string) $root->post_type);
+            $pending[] = $reference;
+            $queued[$reference->canonicalKey()] = true;
+        }
         $visited = [];
-        $queued = [
-            sanitize_key((string) $post->post_type) . ':' . (int) $post->ID => true,
-        ];
 
         while (!empty($pending)) {
             /** @var StructuralContainerReference $reference */
@@ -84,7 +112,7 @@ final class StructuralContainerResolver
 
             $current = get_post($reference->postId());
             if (!$current instanceof \WP_Post) {
-                if ($patternResolver !== null) {
+                if ($patternResolver !== null || $patternConsumerPostTypes !== null) {
                     $uncertainDueToScanGap = true;
                     $fallbackReasonHint = $fallbackReasonHint ?: 'pattern_container_disappeared';
                 }
@@ -97,8 +125,8 @@ final class StructuralContainerResolver
                 continue;
             }
 
-            $resolution = $currentProvider instanceof SyncedPatternProvider && $patternResolver !== null
-                ? $currentProvider->resolveUsage((int) $current->ID, $patternResolver, $reference->renderLanguage())
+            $resolution = $currentProvider instanceof SyncedPatternProvider
+                ? $currentProvider->resolveUsage((int) $current->ID, $patternResolver, $reference->renderLanguage(), $patternConsumerPostTypes)
                 : $currentProvider->resolveUsage((int) $current->ID);
             foreach ($resolution->exactPostTargets() as $target) {
                 $exactPostTargets[$target['post_id'] . ':' . $target['language']] = $target;
@@ -140,9 +168,10 @@ final class StructuralContainerResolver
         }
 
         Debug::verbose(sprintf(
-            'structural traversal: entity_id=%d entity_type=%s processed=%d pending=%d cap=%d cap_hit=%s structural_refs=%d direct_targets=%d direct_url_targets=%d uncertain_context=%s uncertain_scan_gap=%s',
-            (int) $post->ID,
-            sanitize_key((string) $post->post_type),
+            'structural traversal: entity_id=%d entity_type=%s roots=%d processed=%d pending=%d cap=%d cap_hit=%s structural_refs=%d direct_targets=%d direct_url_targets=%d uncertain_context=%s uncertain_scan_gap=%s',
+            (int) ($roots[0]->ID ?? 0),
+            sanitize_key((string) ($roots[0]->post_type ?? '')),
+            count($roots),
             $processedCount,
             count($pending),
             $traversalCap,
@@ -162,7 +191,7 @@ final class StructuralContainerResolver
             $uncertainDueToContext,
             $uncertainDueToScanGap,
             $fallbackReasonHint,
-            $patternResolver !== null
+            $patternResolver !== null || $patternConsumerPostTypes !== null
         );
         if ($patternResolver !== null) {
             $result['exact_post_targets'] = array_values($exactPostTargets);

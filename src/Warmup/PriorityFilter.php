@@ -58,9 +58,15 @@ final class PriorityFilter
      * @param array<int,string> $urls Flat array of URLs from sitemap or fallback.
      * @param array<string,mixed> $snapshot Captured intent input snapshot.
      * @param array<string,array<int,string>> $provenance Canonical URL to source-document map.
+     * @param callable():void|null $checkpoint Optional callback during full-run URL ordering.
      * @return array<int,string> Reordered flat array of URLs.
      */
-    public static function applyPrioritiesFromSnapshot(array $urls, array $snapshot, array $provenance = []): array
+    public static function applyPrioritiesFromSnapshot(
+        array $urls,
+        array $snapshot,
+        array $provenance = [],
+        ?callable $checkpoint = null
+    ): array
     {
         $postTypeOrder = Repository::normalizePostTypeOrderArray($snapshot['priority_post_type_order'] ?? []);
         $priorityPages = Repository::normalizePriorityPageIdsArray($snapshot['priority_page_ids'] ?? []);
@@ -80,7 +86,8 @@ final class PriorityFilter
             $languageAdapter,
             $defaultLanguage,
             $provenance,
-            'PriorityFilter::applyPrioritiesFromSnapshot'
+            'PriorityFilter::applyPrioritiesFromSnapshot',
+            $checkpoint
         );
     }
 
@@ -94,6 +101,7 @@ final class PriorityFilter
      * @param string $defaultLanguage
      * @param array<string,array<int,string>> $provenance
      * @param string $debugContext
+     * @param callable():void|null $checkpoint Optional callback during URL ordering.
      * @return array<int,string>
      */
     private static function applyPrioritiesWithContext(
@@ -103,7 +111,8 @@ final class PriorityFilter
         ?LanguageAdapterInterface $languageAdapter,
         string $defaultLanguage,
         array $provenance,
-        string $debugContext
+        string $debugContext,
+        ?callable $checkpoint = null
     ): array {
         $hasPriorityConfig = !empty($postTypeOrder) || !empty($priorityPages);
         $hasLanguageOrdering = $languageAdapter !== null && $defaultLanguage !== '';
@@ -112,7 +121,7 @@ final class PriorityFilter
             return $urls;
         }
 
-        $classified = self::classifyUrls($urls, $priorityPages, $postTypeOrder, $provenance);
+        $classified = self::classifyUrls($urls, $priorityPages, $postTypeOrder, $provenance, $checkpoint);
 
         if ($hasLanguageOrdering) {
             $urlLanguageCache = [];
@@ -121,7 +130,8 @@ final class PriorityFilter
                 $classified['priority'],
                 $languageAdapter,
                 $defaultLanguage,
-                $urlLanguageCache
+                $urlLanguageCache,
+                $checkpoint
             );
 
             foreach ($classified['by_type'] as $postType => $typeUrls) {
@@ -129,7 +139,8 @@ final class PriorityFilter
                     $typeUrls,
                     $languageAdapter,
                     $defaultLanguage,
-                    $urlLanguageCache
+                    $urlLanguageCache,
+                    $checkpoint
                 );
             }
 
@@ -137,7 +148,8 @@ final class PriorityFilter
                 $classified['other'],
                 $languageAdapter,
                 $defaultLanguage,
-                $urlLanguageCache
+                $urlLanguageCache,
+                $checkpoint
             );
         }
 
@@ -176,13 +188,15 @@ final class PriorityFilter
      * @param array<int,int> $priorityPageIds
      * @param array<int,string> $postTypeOrder
      * @param array<string,array<int,string>> $provenance
+     * @param callable():void|null $checkpoint Optional callback during URL classification.
      * @return array<string,mixed>
      */
     private static function classifyUrls(
         array $urls,
         array $priorityPageIds,
         array $postTypeOrder,
-        array $provenance = []
+        array $provenance = [],
+        ?callable $checkpoint = null
     ): array {
         $priorityByPosition = [];
         $byType = [];
@@ -199,6 +213,9 @@ final class PriorityFilter
         $priorityPageUrlPositions = [];
 
         foreach ($priorityPageIds as $position => $priorityPageId) {
+            if ($checkpoint !== null) {
+                $checkpoint();
+            }
             $priorityPageId = (int) $priorityPageId;
             if ($priorityPageId <= 0 || isset($priorityPageIdPositions[$priorityPageId])) {
                 continue;
@@ -217,6 +234,9 @@ final class PriorityFilter
         }
 
         foreach ($urls as $url) {
+            if ($checkpoint !== null) {
+                $checkpoint();
+            }
             $canonicalUrl = Sitemap::canonicalizeUrl((string) $url);
             if ($canonicalUrl !== '' && isset($priorityPageUrlPositions[$canonicalUrl])) {
                 $position = $priorityPageUrlPositions[$canonicalUrl];
@@ -350,13 +370,15 @@ final class PriorityFilter
      * @param LanguageAdapterInterface $languageAdapter
      * @param string $defaultLanguage
      * @param array<string,string|null> $urlLanguageCache
+     * @param callable():void|null $checkpoint Optional callback during URL language ordering.
      * @return array<int,string>
      */
     private static function orderBucketByLanguage(
         array $urls,
         LanguageAdapterInterface $languageAdapter,
         string $defaultLanguage,
-        array &$urlLanguageCache
+        array &$urlLanguageCache,
+        ?callable $checkpoint = null
     ): array {
         $defaultLanguage = strtolower(trim($defaultLanguage));
         if ($defaultLanguage === '') {
@@ -368,6 +390,9 @@ final class PriorityFilter
         $unknownUrls = [];
 
         foreach ($urls as $url) {
+            if ($checkpoint !== null) {
+                $checkpoint();
+            }
             $urlLanguage = self::resolveUrlLanguage($url, $languageAdapter, $urlLanguageCache);
             if ($urlLanguage === null || $urlLanguage === '') {
                 $unknownUrls[] = $url;

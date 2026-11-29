@@ -6,6 +6,7 @@ namespace Ekesto\CacheInvalidator\Integrations\Forms;
 use Ekesto\CacheInvalidator\Support\Debug;
 use Ekesto\CacheInvalidator\InvalidatorRuntime;
 use Ekesto\CacheInvalidator\Integrations\Forms\Adapters\ContactForm7Adapter;
+use Ekesto\CacheInvalidator\Integrations\Forms\Adapters\FluentFormsAdapter;
 use Ekesto\CacheInvalidator\Integrations\Forms\Adapters\GravityFormsAdapter;
 use Ekesto\CacheInvalidator\Integrations\Forms\Adapters\NinjaFormsAdapter;
 use Ekesto\CacheInvalidator\Integrations\Forms\Adapters\WPFormsAdapter;
@@ -51,6 +52,7 @@ final class FormsManager
             new WPFormsAdapter(),
             new GravityFormsAdapter(),
             new NinjaFormsAdapter(),
+            new FluentFormsAdapter(),
         ];
     }
 

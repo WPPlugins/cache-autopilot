@@ -14,6 +14,8 @@ final class ContactForm7Adapter implements FormAdapterInterface, FormIdentifierA
 {
     use NormalizesFormIds;
 
+    private const DELETED_FORM_ALIASES = 'cf7_deleted_form_aliases';
+
     /**
      * Return adapter key.
      *
@@ -81,19 +83,33 @@ final class ContactForm7Adapter implements FormAdapterInterface, FormIdentifierA
             ]);
         }, 20, 3);
 
-        add_action('deleted_post', static function (int $postId, \WP_Post $post) use ($onFormChanged): void {
+        // WordPress removes post metadata between before_delete_post and deleted_post.
+        $deletionAliases = [];
+        add_action('before_delete_post', function (int $postId, \WP_Post $post) use (&$deletionAliases): void {
+            if ($post->post_type === 'wpcf7_contact_form') {
+                $deletionAliases[$postId] = $this->getFormPostIdentifiers($postId);
+            }
+        }, 10, 2);
+
+        add_action('deleted_post', static function (int $postId, \WP_Post $post) use ($onFormChanged, &$deletionAliases): void {
             if ($post->post_type !== 'wpcf7_contact_form') {
                 return;
+            }
+
+            $context = [
+                'event' => 'delete',
+                'source_hook' => 'deleted_post',
+            ];
+            if (isset($deletionAliases[$postId])) {
+                $context[self::DELETED_FORM_ALIASES] = $deletionAliases[$postId];
+                unset($deletionAliases[$postId]);
             }
 
             Debug::verbose(sprintf(
                 'forms adapter dispatch: contact_form_7 form_id=%d hook=deleted_post event=delete',
                 $postId
             ));
-            $onFormChanged('contact_form_7', (string) $postId, [
-                'event' => 'delete',
-                'source_hook' => 'deleted_post',
-            ]);
+            $onFormChanged('contact_form_7', (string) $postId, $context);
         }, 20, 2);
 
         add_action('trashed_post', static function (int $postId) use ($onFormChanged): void {
@@ -181,28 +197,42 @@ final class ContactForm7Adapter implements FormAdapterInterface, FormIdentifierA
      */
     public function expandTargetIdentifiers($formId, array $context = []): array
     {
-        unset($context);
-
         $identifier = trim((string) $formId);
         if ($identifier === '') {
             return [];
         }
 
-        $identifiers = [$identifier];
-        $formPost = $this->resolveFormPostFromIdentifier($identifier);
-        if (!$formPost instanceof \WP_Post) {
-            return $this->normalizeIds($identifiers);
+        $deletedAliases = $context[self::DELETED_FORM_ALIASES] ?? null;
+        if (is_array($deletedAliases) && ($deletedAliases[0] ?? null) === $identifier) {
+            return $this->normalizeIds(array_filter($deletedAliases, 'is_string'));
         }
 
-        $identifiers[] = (string) $formPost->ID;
+        $identifiers = [$identifier];
+        $formPost = $this->resolveFormPostFromIdentifier($identifier);
+        if ($formPost instanceof \WP_Post) {
+            $identifiers = array_merge($identifiers, $this->getFormPostIdentifiers((int) $formPost->ID));
+        }
 
-        $hash = strtolower(trim((string) get_post_meta((int) $formPost->ID, '_hash', true)));
+        return $this->normalizeIds($identifiers);
+    }
+
+    /**
+     * Read the numeric and hash identifiers for a CF7 form post.
+     *
+     * @param int $postId Form post ID.
+     * @return string[]
+     */
+    private function getFormPostIdentifiers(int $postId): array
+    {
+        $identifiers = [(string) $postId];
+
+        $hash = strtolower(trim((string) get_post_meta($postId, '_hash', true)));
         if ($this->isValidHash($hash)) {
             $identifiers[] = $hash;
             $identifiers[] = substr($hash, 0, 7);
         }
 
-        return $this->normalizeIds($identifiers);
+        return $identifiers;
     }
 
     /**

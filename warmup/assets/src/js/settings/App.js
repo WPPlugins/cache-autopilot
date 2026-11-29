@@ -1031,7 +1031,10 @@ export default function App() {
                         <a
                             href='https://wpcacheautopilot.com/'
                             target='_blank'
-                            title={__("Visit Cache Autopilot website", "cache-autopilot")}
+                            title={__(
+                                "Visit Cache Autopilot website",
+                                "cache-autopilot",
+                            )}
                             rel='noopener noreferrer'
                         >
                             <span className='screen-reader-text'>
@@ -1063,7 +1066,12 @@ export default function App() {
                                 __("v%s", "cache-autopilot"),
                                 pluginVersion,
                             )}
-                            <small className='wp-exclude-emoji' aria-hidden='true'>↗</small>
+                            <small
+                                className='wp-exclude-emoji'
+                                aria-hidden='true'
+                            >
+                                ↗
+                            </small>
                         </a>
                     </span>
                     <span
@@ -1080,29 +1088,47 @@ export default function App() {
                             rel='noopener noreferrer'
                         >
                             {__("Docs", "cache-autopilot")}
-                            <small className='wp-exclude-emoji' aria-hidden='true'>↗</small>
-                        </a>
-                    </span>
-                    {typeof cachePluginSetupUrl === "string" && cachePluginSetupUrl && (
-                        <>
-                            <span
-                                className='ekesto-plugin-meta__separator'
+                            <small
+                                className='wp-exclude-emoji'
                                 aria-hidden='true'
                             >
-                                {"|"}
-                            </span>
-                            <span className='ekesto-plugin-meta__link'>
-                                <a
-                                    href={cachePluginSetupUrl}
-                                    target='_blank'
-                                    rel='noopener noreferrer'
+                                ↗
+                            </small>
+                        </a>
+                    </span>
+                    {typeof cachePluginSetupUrl === "string" &&
+                        cachePluginSetupUrl && (
+                            <>
+                                <span
+                                    className='ekesto-plugin-meta__separator'
+                                    aria-hidden='true'
                                 >
-                                    {__("Cache plugin setup", "cache-autopilot")}
-                                    <small className='wp-exclude-emoji' aria-hidden='true'>↗</small>
-                                </a>
-                            </span>
-                        </>
-                    )}
+                                    {"|"}
+                                </span>
+                                <span className='ekesto-plugin-meta__link'>
+                                    <a
+                                        href={cachePluginSetupUrl}
+                                        target='_blank'
+                                        rel='noopener noreferrer'
+                                        title={__(
+                                            "View cache plugin setup",
+                                            "cache-autopilot",
+                                        )}
+                                    >
+                                        {__(
+                                            "Cache plugin setup",
+                                            "cache-autopilot",
+                                        )}
+                                        <small
+                                            className='wp-exclude-emoji'
+                                            aria-hidden='true'
+                                        >
+                                            ↗
+                                        </small>
+                                    </a>
+                                </span>
+                            </>
+                        )}
                 </div>
             </div>
 

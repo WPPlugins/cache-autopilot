@@ -225,6 +225,7 @@ final class Triggers
         $trustedSet = [];
         $paginationSet = [];
         $paginationContext = [];
+        $standaloneForms = [];
         if ($sourceVerified) {
             foreach ($trustedUrls as $trustedUrl) {
                 if (!isset($allSet[$trustedUrl])) {
@@ -232,6 +233,17 @@ final class Triggers
                 }
 
                 $trustedSet[$trustedUrl] = true;
+            }
+            if ($trustedSource === 'ekesto_ci_invalidation_urls' && ($context['form_adapter'] ?? '') === 'fluent_forms'
+                && is_array($context['fluent_forms_standalone_urls'] ?? null)) {
+                foreach ($context['fluent_forms_standalone_urls'] as $url => $id) {
+                    if (is_string($url) && is_int($id) && $id > 0) {
+                        $canonical = Sitemap::canonicalizeUrl($url);
+                        if (isset($trustedSet[$canonical])) {
+                            $standaloneForms[$canonical] = $id;
+                        }
+                    }
+                }
             }
 
             foreach ($paginationUrls as $paginationUrl) {
@@ -380,6 +392,7 @@ final class Triggers
         $acceptedTrusted = [];
         $acceptedPagination = [];
         $acceptedPaginationContext = [];
+        $acceptedStandaloneForms = [];
 
         foreach ($iterateUrls as $canon) {
             if ($deletedSelfUrl !== '' && $canon === $deletedSelfUrl) {
@@ -438,6 +451,9 @@ final class Triggers
             $accepted[] = $canon;
             if ($isTrusted) {
                 $acceptedTrusted[] = $canon;
+                if (isset($standaloneForms[$canon])) {
+                    $acceptedStandaloneForms[$canon] = $standaloneForms[$canon];
+                }
             }
             if (isset($paginationSet[$canon])) {
                 $acceptedPagination[] = $canon;
@@ -494,7 +510,8 @@ final class Triggers
             $triggerMeta,
             $acceptedTrusted,
             $acceptedPagination,
-            $acceptedPaginationContext
+            $acceptedPaginationContext,
+            $acceptedStandaloneForms
         );
 
         if ($shouldLogTriggerTrace) {
@@ -536,6 +553,9 @@ final class Triggers
         $triggerClass = sanitize_key((string) ($context['trigger_class'] ?? ''));
         if ($triggerClass !== '') {
             $triggerMeta['trigger_class'] = $triggerClass;
+        }
+        if ($triggerClass === 'custom_trigger' && is_string($context['custom_trigger_label'] ?? null)) {
+            $triggerMeta['trigger_label'] = sanitize_text_field($context['custom_trigger_label']);
         }
 
         $triggerEvent = self::resolvePrimaryTriggerEventFromContext(

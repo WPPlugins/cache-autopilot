@@ -103,9 +103,10 @@ final class Sitemap
      *
      * @param array<int,string> $sitemapUrls One or more sitemap URLs.
      * @param array<string,array<int,string>>|null $provenance Optional canonical URL to source-document map.
+     * @param callable():void|null $checkpoint Optional callback between sitemap reads and URL processing.
      * @return array<int,string> Canonical, de-duplicated URLs.
      */
-    public static function resolveUrls(array $sitemapUrls, ?array &$provenance = null): array
+    public static function resolveUrls(array $sitemapUrls, ?array &$provenance = null, ?callable $checkpoint = null): array
     {
         self::$fetchErrorCount = 0;
         self::$notFoundErrorCount = 0;
@@ -137,6 +138,9 @@ final class Sitemap
         $urls = [];
 
         while (!empty($queue)) {
+            if ($checkpoint !== null) {
+                $checkpoint();
+            }
             $current = array_shift($queue);
             if ($current === null) {
                 break;
@@ -190,6 +194,9 @@ final class Sitemap
 
             if ($parsed['type'] === 'index') {
                 foreach ($parsed['locs'] as $loc) {
+                    if ($checkpoint !== null) {
+                        $checkpoint();
+                    }
                     $loc = self::normalizeSitemapUrl($loc);
                     if ($loc !== '' && !isset($visited[$loc])) {
                         $queue[] = $loc;
@@ -199,6 +206,9 @@ final class Sitemap
             }
 
             foreach ($parsed['locs'] as $loc) {
+                if ($checkpoint !== null) {
+                    $checkpoint();
+                }
                 $canon = self::canonicalizeWithContract($loc);
                 if ($canon === '') {
                     Debug::warn('URL canonical conversion failed', ['loc' => $loc]);
