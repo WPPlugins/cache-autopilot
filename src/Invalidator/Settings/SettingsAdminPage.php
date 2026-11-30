@@ -194,6 +194,8 @@ final class SettingsAdminPage
             $this->resolveAssetVersion($styleAsset, $stylePath)
         );
 
+        $cachePluginSetup = class_exists(CachePluginSetup::class) ? CachePluginSetup::getDocumentationLink() : null;
+
         // Pass config + initial settings data to React app.
         // Uses wp_add_inline_script instead of wp_localize_script to preserve
         // boolean and integer types (wp_localize_script coerces everything to strings).
@@ -212,7 +214,8 @@ final class SettingsAdminPage
                 'scriptHandle' => Settings::SCRIPT_HANDLE,
                 'styleHandle' => Settings::STYLE_HANDLE,
                 'pluginVersion' => PluginMetadata::VERSION,
-                'cachePluginSetupUrl' => class_exists(CachePluginSetup::class) ? CachePluginSetup::getDocumentationUrl() : null,
+                'cachePluginSetupUrl' => $cachePluginSetup['url'] ?? null,
+                'cachePluginSetupTitle' => $cachePluginSetup['title'] ?? null,
                 'isPremium' => ProEntitlement::canUseProFeatures(),
                 'dateArchivesSupported' => trim((string) get_option('permalink_structure', '')) !== '',
                 'permalinksUrl' => esc_url_raw(admin_url('options-permalink.php')),

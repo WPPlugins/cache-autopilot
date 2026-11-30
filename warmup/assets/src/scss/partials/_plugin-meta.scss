@@ -14,6 +14,37 @@
         max-width: $container-max-width;
         width: 100%;
         gap: $spacing-xs;
+
+        @media screen and (max-width: $breakpoint-mobile-max) {
+            flex-direction: column;
+
+            > .ekesto-plugin-meta__separator {
+                display: none;
+            }
+        }
+    }
+
+    &__identity,
+    &__links {
+        display: flex;
+        align-items: center;
+        gap: $spacing-xs;
+    }
+
+    &__identity {
+        flex-shrink: 0;
+        white-space: nowrap;
+    }
+
+    &__links {
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        min-width: 0;
+        max-width: 100%;
+
+        @media screen and (max-width: $breakpoint-mobile-max) {
+            justify-content: center;
+        }
     }
 
     &__link {

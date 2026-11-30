@@ -4,7 +4,7 @@ Tags: cache, cache purge, preload, cache clearing, performance
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.6.0
+Stable tag: 1.6.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -232,16 +232,13 @@ Fluent Forms PRO standalone pages with pretty URLs are also supported, even outs
 
 Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.
 
-= 1.6.0 =
+= 1.6.1 =
 
-*Release Date 29th November 2026*
+*Release Date 30th November 2026*
 
-* New: [Fluent Forms integration (Free and PRO)](https://wpcacheautopilot.com/docs/supported-integrations/#fluent-forms), including embedded forms and standalone pretty URLs, with automatic handling of URL changes and access restrictions.
-* New: Form changes now refresh pages using the affected form through synced patterns, including nested synced patterns.
-* New: Developer filter [`ekesto_ci_custom_triggers`](https://wpcacheautopilot.com/docs/developer-reference/#filter-ekesto_ci_custom_triggers) to trigger cache refreshes from custom WordPress actions, with support for post IDs, post types, standalone URLs, global refreshes and custom Warmup Log labels.
-* Improvement: More reliable detection of form references in supported Page Builder content across all supported form plugins.
-* Fix: Deleting a Contact Form 7 form now correctly refreshes pages referencing its hash-based identifiers.
-* Fix: Full cache warmups can resume after an interruption during preparation and retain queued pages.
-* Fix: Changing the URL slug of a published custom post now clears the old URL on cache plugins that support individual URL purges and preloads the new URL without waiting for a sitemap update.
+* Performance: Eliminate unnecessary database writes during routine plugin initialisation, preserving upgrade and recovery safeguards.
+* Enhancement: Optimized release workflow and repository.
+* Enhancement: Support Debug Log export UX improved, and verbose logging noise reduced.
+* Fix: Correcting a sitemap URL now clears the Warmup warning after one save.
 
 [View the full changelog](https://ekesto.github.io/cache-autopilot-site/docs/changelog/cache-autopilot/)

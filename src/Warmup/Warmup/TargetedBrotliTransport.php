@@ -120,19 +120,21 @@ final class TargetedBrotliTransport
             $result['error'] = 'wordpress_http_request_unsuccessful';
         }
 
-        Debug::verbose('TargetedBrotliTransport::warm', [
-            'url' => $url,
-            'final_url' => $result['final_url'],
-            'code' => $result['code'],
-            'ok' => $result['ok'],
-            'ms' => $result['ms'],
-            'error' => $result['error'],
-            'redirects' => $result['redirects'],
-            'content_encoding' => $result['content_encoding'],
-            'vary' => $result['vary'],
-            'etag' => $result['etag'],
-            'lscache' => $result['lscache'],
-        ]);
+        if ((int) $result['code'] !== 200 || $result['redirects'] > 0 || $result['final_url'] !== $url) {
+            Debug::verbose('TargetedBrotliTransport::warm', [
+                'url' => $url,
+                'final_url' => $result['final_url'],
+                'code' => $result['code'],
+                'ok' => $result['ok'],
+                'ms' => $result['ms'],
+                'error' => $result['error'],
+                'redirects' => $result['redirects'],
+                'content_encoding' => $result['content_encoding'],
+                'vary' => $result['vary'],
+                'etag' => $result['etag'],
+                'lscache' => $result['lscache'],
+            ]);
+        }
 
         return $result;
     }

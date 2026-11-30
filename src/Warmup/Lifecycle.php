@@ -85,11 +85,28 @@ final class Lifecycle
             return;
         }
 
+        if (
+            (string) get_option(self::PLUGIN_VERSION_OPTION, '') === PluginMetadata::VERSION
+            && (int) get_option(self::DB_VERSION_OPTION, 0) >= self::DB_VERSION
+            && !self::needsMembershipRebuildMigration()
+        ) {
+            return;
+        }
+
         if (!self::acquireUpgradeLock()) {
             return;
         }
 
         try {
+            // Discard cached values or misses from before lock acquisition.
+            wp_cache_delete_multiple([
+                self::PLUGIN_VERSION_OPTION,
+                self::DB_VERSION_OPTION,
+                Settings::MEMBERSHIP_OPTION,
+                Settings::OPTION,
+                'alloptions',
+                'notoptions',
+            ], 'options');
             $storedPluginVersion = (string) get_option(self::PLUGIN_VERSION_OPTION, '');
             $storedDbVersion = (int) get_option(self::DB_VERSION_OPTION, 0);
             self::maybeScheduleMembershipRebuildMigration();
@@ -164,21 +181,26 @@ final class Lifecycle
      */
     private static function maybeScheduleMembershipRebuildMigration(): void
     {
-        if (!is_admin() && !wp_doing_cron()) {
+        if (!self::needsMembershipRebuildMigration()) {
             return;
         }
 
-        if (get_option(Settings::MEMBERSHIP_OPTION, false)) {
-            return;
-        }
+        Sitemap::scheduleMembershipRebuild(false, [
+            'source' => 'lifecycle_migration',
+            'hook' => 'plugins_loaded',
+        ]);
+    }
 
-        $sitemaps = Repository::getSitemaps();
-        if ($sitemaps !== []) {
-            Sitemap::scheduleMembershipRebuild(false, [
-                'source' => 'lifecycle_migration',
-                'hook' => 'plugins_loaded',
-            ]);
-        }
+    /**
+     * Detect missing membership for a configured sitemap on eligible requests.
+     *
+     * @return bool Whether to request a membership rebuild.
+     */
+    private static function needsMembershipRebuildMigration(): bool
+    {
+        return (is_admin() || wp_doing_cron())
+            && !get_option(Settings::MEMBERSHIP_OPTION, false)
+            && Repository::getSitemaps() !== [];
     }
 
     /**

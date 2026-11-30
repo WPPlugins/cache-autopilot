@@ -64,25 +64,19 @@ final class FormsManager
     public function boot(): void
     {
         if (self::$booted) {
-            Debug::verbose('forms manager: boot skipped, already booted');
             return;
         }
         self::$booted = true;
 
-        Debug::verbose('forms manager: boot started', ['adapters_total' => count($this->adapters)]);
-
         if (!InvalidatorRuntime::settingsRepository()->isInvalidationEnabled()) {
-            Debug::verbose('forms manager: boot skipped, invalidation disabled');
             return;
         }
 
         $global = InvalidatorRuntime::settingsRepository()->getGlobalInvalidation();
         if (empty($global['forms_enabled'])) {
-            Debug::verbose('forms manager: forms invalidation disabled');
             return;
         }
 
-        $registeredAdapters = [];
         foreach ($this->adapters as $adapter) {
             if (!$adapter->isAvailable()) {
                 continue;
@@ -102,13 +96,6 @@ final class FormsManager
                 ));
                 $this->controller->handleFormChanged($adapter, $formId, $context);
             });
-
-            $registeredAdapters[] = $adapter->key();
         }
-
-        Debug::verbose('forms manager: boot completed', [
-            'adapters_registered' => $registeredAdapters,
-            'registered_count' => count($registeredAdapters),
-        ]);
     }
 }

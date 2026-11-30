@@ -128,7 +128,7 @@ describe("Support debug status", () => {
         apiFetch.mockResolvedValue(noLog(false));
         await act(async () => root.render(<SupportDebugPanel />));
         const form = container.querySelector("form");
-        expect(new FormData(form).get("log_limit")).toBe("100");
+        expect(new FormData(form).get("log_limit")).toBe("10");
 
         await act(async () => form.querySelector('input[type="radio"][value="all"]').click());
         expect(new FormData(form).get("log_scope")).toBe("all");

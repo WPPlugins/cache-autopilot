@@ -186,9 +186,12 @@ final class AdminPage
             ? count($tuningData['samples_ms'])
             : 0;
 
+        $cachePluginSetup = class_exists(CachePluginSetup::class) ? CachePluginSetup::getDocumentationLink() : null;
+
         $config = [
             'pluginVersion' => PluginMetadata::VERSION,
-            'cachePluginSetupUrl' => class_exists(CachePluginSetup::class) ? CachePluginSetup::getDocumentationUrl() : null,
+            'cachePluginSetupUrl' => $cachePluginSetup['url'] ?? null,
+            'cachePluginSetupTitle' => $cachePluginSetup['title'] ?? null,
             'isPremium' => ProEntitlement::canUseProFeatures(),
             'defaults' => Repository::defaults(),
             'runtimeDefaults' => Repository::runtimeDefaults(),

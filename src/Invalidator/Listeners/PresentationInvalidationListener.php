@@ -125,7 +125,9 @@ final class PresentationInvalidationListener
         }
 
         self::$explicitOptionHooksRegistered = true;
-        self::logOptionRegistryOnce($map);
+        if ($external !== [] && $map !== $internal) {
+            self::logOptionRegistryOnce($map);
+        }
     }
 
     /**
@@ -151,7 +153,9 @@ final class PresentationInvalidationListener
         }
 
         self::$globalTriggerHooksRegistered = true;
-        self::logGlobalRegistryOnce(self::$registeredGlobalTriggerHooks);
+        if (self::$registeredGlobalTriggerHooks !== []) {
+            self::logGlobalRegistryOnce(self::$registeredGlobalTriggerHooks);
+        }
     }
 
     /**

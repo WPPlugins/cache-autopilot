@@ -94,11 +94,17 @@ final class Lifecycle
             return;
         }
 
+        if ((string) get_option(self::VERSION_OPTION, '') === PluginMetadata::VERSION) {
+            return;
+        }
+
         if (!self::acquireUpgradeLock()) {
             return;
         }
 
         try {
+            // Discard cached values or misses from before lock acquisition.
+            wp_cache_delete_multiple([self::VERSION_OPTION, 'alloptions', 'notoptions'], 'options');
             $storedVersion = get_option(self::VERSION_OPTION, '');
             if ((string) $storedVersion === PluginMetadata::VERSION) {
                 return;

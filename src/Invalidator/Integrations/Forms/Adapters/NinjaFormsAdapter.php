@@ -51,8 +51,6 @@ final class NinjaFormsAdapter implements FormAdapterInterface
      */
     public function registerHooks(callable $onFormChanged): void
     {
-        Debug::verbose('forms adapter hooks registered: ninja_forms');
-
         $dispatch = static function ($formId, string $event, string $hook) use ($onFormChanged): void {
             $normalizedFormId = trim((string) $formId);
             Debug::verbose(sprintf(

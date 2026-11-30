@@ -54,8 +54,6 @@ final class ContactForm7Adapter implements FormAdapterInterface, FormIdentifierA
      */
     public function registerHooks(callable $onFormChanged): void
     {
-        Debug::verbose('forms adapter hooks registered: contact_form_7');
-
         add_action('save_post_wpcf7_contact_form', static function (int $postId, \WP_Post $post, bool $update) use ($onFormChanged): void {
             Debug::verbose(sprintf(
                 'forms adapter event: contact_form_7 hook=save_post_wpcf7_contact_form post_id=%d update=%s',

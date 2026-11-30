@@ -34,12 +34,14 @@ final class InvalidatorAdapterGate
         if (class_exists($eciAdapterManager) && method_exists($eciAdapterManager, 'hasOperationalAdapter')) {
             try {
                 $result = (bool) $eciAdapterManager::hasOperationalAdapter($context);
-                Debug::verbose('operational_adapter_gate', [
-                    'path' => 'eci_authority',
-                    'result' => $result,
-                    'caller' => (string) ($context['caller'] ?? ''),
-                    'reason' => (string) ($context['reason'] ?? ''),
-                ]);
+                if (!$result) {
+                    Debug::verbose('operational_adapter_gate', [
+                        'path' => 'eci_authority',
+                        'result' => $result,
+                        'caller' => (string) ($context['caller'] ?? ''),
+                        'reason' => (string) ($context['reason'] ?? ''),
+                    ]);
+                }
                 return $result;
             } catch (\Throwable $throwable) {
                 Debug::verbose('operational_adapter_gate exception', [

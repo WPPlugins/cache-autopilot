@@ -47,6 +47,27 @@ final class CachePluginSetup
     }
 
     /**
+     * Return the current recommendation link and tooltip for either settings header.
+     * @return array{url:string,title:string}|null
+     */
+    public static function getDocumentationLink(): ?array
+    {
+        $recommendation = self::getRecommendation();
+        if ($recommendation === null) {
+            return null;
+        }
+
+        return [
+            'url' => $recommendation['url'],
+            'title' => sprintf(
+                /* translators: %s: Cache plugin name. */
+                __('View %s setup recommendations', 'cache-autopilot'),
+                $recommendation['label']
+            ),
+        ];
+    }
+
+    /**
      * Render the informational notice until the site dismisses this adapter.
      * @return void
      */

@@ -90,7 +90,7 @@ function SettingsExportRow() {
 
 function WarmupLogExportRow({ config }) {
     const [scope, setScope] = useState("last");
-    const [limit, setLimit] = useState("100");
+    const [limit, setLimit] = useState("10");
     const [invalidLimit, setInvalidLimit] = useState(false);
 
     const handleSubmit = (event) => {
@@ -116,8 +116,6 @@ function WarmupLogExportRow({ config }) {
                 className='ekesto-support-debug__log-export-form'
                 action={config.url}
                 method='post'
-                target='_blank'
-                rel='noopener'
                 onSubmit={handleSubmit}
             >
                 <input type='hidden' name='action' value={config.action} />
@@ -160,6 +158,15 @@ function WarmupLogExportRow({ config }) {
                                       )
                                     : undefined
                             }
+                            onMouseDown={(event) => {
+                                const input = event.currentTarget;
+                                if (event.button === 0 && input.ownerDocument.activeElement !== input) {
+                                    // Keep the first click from collapsing the focus selection to a caret.
+                                    event.preventDefault();
+                                    input.focus();
+                                }
+                            }}
+                            onFocus={(event) => event.currentTarget.select()}
                             onChange={(value) => {
                                 setLimit(value);
                                 setInvalidLimit(false);

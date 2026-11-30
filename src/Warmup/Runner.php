@@ -1787,28 +1787,35 @@ final class Runner
             $result['brotli_lscache_vary'] = (string) ($brotliResponse['lscache_vary'] ?? '');
             $result['brotli_skip_reason'] = '';
 
-            Debug::verbose($urlRejected ? 'Runner warm URL rejected' : 'Runner warm', [
-                'url' => $url,
-                'mode' => $runMode,
-                'transport_used' => $result['transport_used'],
-                'fallback_used' => $result['fallback_used'],
-                'fallback_reason' => $result['fallback_reason'],
-                'code' => $result['code'],
-                'ms' => $result['ms'],
-                'wp_ms' => $result['wp_ms'],
-                'brotli_attempted' => $result['brotli_attempted'],
-                'brotli_ok' => $result['brotli_ok'],
-                'brotli_code' => $result['brotli_code'],
-                'brotli_ms' => $result['brotli_ms'],
-                'brotli_error' => $result['brotli_error'],
-                'brotli_content_encoding' => $result['brotli_content_encoding'],
-                'brotli_vary' => $result['brotli_vary'],
-                'brotli_etag' => $result['brotli_etag'],
-                'brotli_lscache' => $result['brotli_lscache'],
-                'lscache' => $result['lscache'],
-                'etag' => $result['etag'],
-                'vary' => $result['vary'],
-            ]);
+            if (
+                $urlRejected
+                || $result['code'] !== 200
+                || $result['brotli_redirects'] > 0
+                || $result['brotli_final_url'] !== $url
+            ) {
+                Debug::verbose($urlRejected ? 'Runner warm URL rejected' : 'Runner warm', [
+                    'url' => $url,
+                    'mode' => $runMode,
+                    'transport_used' => $result['transport_used'],
+                    'fallback_used' => $result['fallback_used'],
+                    'fallback_reason' => $result['fallback_reason'],
+                    'code' => $result['code'],
+                    'ms' => $result['ms'],
+                    'wp_ms' => $result['wp_ms'],
+                    'brotli_attempted' => $result['brotli_attempted'],
+                    'brotli_ok' => $result['brotli_ok'],
+                    'brotli_code' => $result['brotli_code'],
+                    'brotli_ms' => $result['brotli_ms'],
+                    'brotli_error' => $result['brotli_error'],
+                    'brotli_content_encoding' => $result['brotli_content_encoding'],
+                    'brotli_vary' => $result['brotli_vary'],
+                    'brotli_etag' => $result['brotli_etag'],
+                    'brotli_lscache' => $result['brotli_lscache'],
+                    'lscache' => $result['lscache'],
+                    'etag' => $result['etag'],
+                    'vary' => $result['vary'],
+                ]);
+            }
 
             return $result;
         }

@@ -51,8 +51,6 @@ final class GravityFormsAdapter implements FormAdapterInterface
      */
     public function registerHooks(callable $onFormChanged): void
     {
-        Debug::verbose('forms adapter hooks registered: gravity_forms');
-
         add_action('gform_after_save_form', static function ($form, bool $isNew) use ($onFormChanged): void {
             $rawFormId = (is_array($form) && isset($form['id'])) ? (string) $form['id'] : '';
             Debug::verbose(sprintf(

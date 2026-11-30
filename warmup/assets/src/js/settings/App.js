@@ -69,6 +69,7 @@ export default function App() {
         : "";
     const isPremium = window.EkestoCacheWarmup?.isPremium === true;
     const cachePluginSetupUrl = window.EkestoCacheWarmup?.cachePluginSetupUrl;
+    const cachePluginSetupTitle = window.EkestoCacheWarmup?.cachePluginSetupTitle;
     const defaults = window.EkestoCacheWarmup?.defaults || {};
     const initial = window.EkestoCacheWarmup?.initial || defaults;
     const [options, setOptions] = useState(initial);
@@ -80,7 +81,7 @@ export default function App() {
     const [sitemapApiHasSitemap, setSitemapApiHasSitemap] = useState(null);
     const [sitemapStatus, setSitemapStatus] = useState(null);
     const sitemapStatusRequestRef = useRef(null);
-    const initialSitemapBootstrapRequestRef = useRef(null);
+    const savedSitemapRefreshRequestRef = useRef(null);
     const [sitemapRefreshTrigger, setSitemapRefreshTrigger] = useState(0);
     const [priorityPages, setPriorityPages] = useState([]);
     const [priorityPagesLoading, setPriorityPagesLoading] = useState(false);
@@ -271,9 +272,9 @@ export default function App() {
         return response;
     }, [applySitemapStatus]);
 
-    const bootstrapInitialSitemapIndex = useCallback(async ({ showNotice = true } = {}) => {
-        if (initialSitemapBootstrapRequestRef.current) {
-            return initialSitemapBootstrapRequestRef.current;
+    const refreshSavedSitemapIndex = useCallback(async ({ showNotice = true } = {}) => {
+        if (savedSitemapRefreshRequestRef.current) {
+            return savedSitemapRefreshRequestRef.current;
         }
 
         if (showNotice) {
@@ -326,10 +327,10 @@ export default function App() {
                 return null;
             })
             .finally(() => {
-                initialSitemapBootstrapRequestRef.current = null;
+                savedSitemapRefreshRequestRef.current = null;
             });
 
-        initialSitemapBootstrapRequestRef.current = request;
+        savedSitemapRefreshRequestRef.current = request;
         return request;
     }, [createNotice, createSuccessNotice, refreshSitemapStatus]);
 
@@ -700,7 +701,7 @@ export default function App() {
 
         setIsSaving(true);
         const toSend = buildCleanPayload(defaults, payloadOptions);
-        const previousSitemapUrls = parseSitemapUrls(originalOptions?.general?.sitemaps || "");
+        const previousSitemapUrls = new Set(parseSitemapUrls(originalOptions?.general?.sitemaps || ""));
 
         try {
             const response = await apiFetch({
@@ -719,17 +720,21 @@ export default function App() {
             }
 
             const savedSitemapsRaw = result?.general?.sitemaps ?? payloadOptions?.general?.sitemaps ?? "";
-            const savedSitemapUrls = parseSitemapUrls(savedSitemapsRaw);
-            const shouldBootstrapInitialSitemap = previousSitemapUrls.length === 0 && savedSitemapUrls.length > 0;
+            const savedSitemapUrls = new Set(parseSitemapUrls(savedSitemapsRaw));
+            const hasSitemap = savedSitemapUrls.size > 0;
+            const shouldRefreshSavedSitemap = hasSitemap && (
+                previousSitemapUrls.size !== savedSitemapUrls.size
+                || [...savedSitemapUrls].some((url) => !previousSitemapUrls.has(url))
+            );
 
-            dispatchSitemapPresence(savedSitemapUrls.length > 0);
+            dispatchSitemapPresence(hasSitemap);
 
             // Clear stale API-derived warning state; persisted settings drive the immediate notice.
             setSitemapApiWarning(null);
             setSitemapApiHasSitemap(null);
 
-            // Trigger sitemap validation refresh unless the initial POST bootstrap owns it.
-            if (!shouldBootstrapInitialSitemap) {
+            // Reload stored status when there is no changed sitemap to fetch.
+            if (!shouldRefreshSavedSitemap) {
                 setSitemapRefreshTrigger((prev) => prev + 1);
             }
             setPriorityPagesLoaded(false);
@@ -740,8 +745,8 @@ export default function App() {
                     .catch(console.error);
             }
 
-            if (shouldBootstrapInitialSitemap) {
-                bootstrapInitialSitemapIndex({ showNotice });
+            if (shouldRefreshSavedSitemap) {
+                await refreshSavedSitemapIndex({ showNotice });
             } else if (showNotice) {
                 createSuccessNotice(__("Settings saved.", "cache-autopilot"), {
                     type: "snackbar",
@@ -1027,108 +1032,140 @@ export default function App() {
 
             <div className='ekesto-plugin-meta'>
                 <div className='ekesto-plugin-meta__inner'>
-                    <span className='ekesto-plugin-meta__link'>
-                        <a
-                            href='https://wpcacheautopilot.com/'
-                            target='_blank'
-                            title={__(
-                                "Visit Cache Autopilot website",
-                                "cache-autopilot",
-                            )}
-                            rel='noopener noreferrer'
-                        >
-                            <span className='screen-reader-text'>
-                                {logoAlt}
-                            </span>
+                    <div className='ekesto-plugin-meta__identity'>
+                        <span className='ekesto-plugin-meta__link'>
+                            <a
+                                href='https://wpcacheautopilot.com/'
+                                target='_blank'
+                                title={__(
+                                    "Visit Cache Autopilot website",
+                                    "cache-autopilot",
+                                )}
+                                rel='noopener noreferrer'
+                            >
+                                <span className='screen-reader-text'>
+                                    {logoAlt}
+                                </span>
 
-                            <img
-                                src={logoSrc}
-                                alt={logoAlt}
-                                className='ekesto-plugin-meta__img'
-                            />
-                        </a>
-                    </span>
-                    <span
-                        className='ekesto-plugin-meta__separator'
-                        aria-hidden='true'
-                    >
-                        {"|"}
-                    </span>
-                    <span className='ekesto-plugin-meta__link'>
-                        <a
-                            href='https://ekesto.github.io/cache-autopilot-site/docs/changelog/cache-autopilot/'
-                            target='_blank'
-                            title={__("View changelog", "cache-autopilot")}
-                            rel='noopener noreferrer'
+                                <img
+                                    src={logoSrc}
+                                    alt={logoAlt}
+                                    className='ekesto-plugin-meta__img'
+                                />
+                            </a>
+                        </span>
+                        <span
+                            className='ekesto-plugin-meta__separator'
+                            aria-hidden='true'
                         >
-                            {sprintf(
-                                /* translators: %s: Plugin version. */
-                                __("v%s", "cache-autopilot"),
-                                pluginVersion,
-                            )}
-                            <small
-                                className='wp-exclude-emoji'
-                                aria-hidden='true'
+                            {"|"}
+                        </span>
+                        <span className='ekesto-plugin-meta__link'>
+                            <a
+                                href='https://ekesto.github.io/cache-autopilot-site/docs/changelog/cache-autopilot/'
+                                target='_blank'
+                                title={__("View changelog", "cache-autopilot")}
+                                rel='noopener noreferrer'
                             >
-                                ↗
-                            </small>
-                        </a>
-                    </span>
-                    <span
-                        className='ekesto-plugin-meta__separator'
-                        aria-hidden='true'
-                    >
-                        {"|"}
-                    </span>
-                    <span className='ekesto-plugin-meta__link'>
-                        <a
-                            href='https://wpcacheautopilot.com/docs/'
-                            target='_blank'
-                            title={__("View documentation", "cache-autopilot")}
-                            rel='noopener noreferrer'
-                        >
-                            {__("Docs", "cache-autopilot")}
-                            <small
-                                className='wp-exclude-emoji'
-                                aria-hidden='true'
-                            >
-                                ↗
-                            </small>
-                        </a>
-                    </span>
-                    {typeof cachePluginSetupUrl === "string" &&
-                        cachePluginSetupUrl && (
-                            <>
-                                <span
-                                    className='ekesto-plugin-meta__separator'
+                                {sprintf(
+                                    /* translators: %s: Plugin version. */
+                                    __("v%s", "cache-autopilot"),
+                                    pluginVersion,
+                                )}
+                                <small
+                                    className='wp-exclude-emoji'
                                     aria-hidden='true'
                                 >
-                                    {"|"}
-                                </span>
-                                <span className='ekesto-plugin-meta__link'>
-                                    <a
-                                        href={cachePluginSetupUrl}
-                                        target='_blank'
-                                        rel='noopener noreferrer'
-                                        title={__(
-                                            "View cache plugin setup",
-                                            "cache-autopilot",
-                                        )}
+                                    ↗
+                                </small>
+                            </a>
+                        </span>
+                    </div>
+                    <span
+                        className='ekesto-plugin-meta__separator'
+                        aria-hidden='true'
+                    >
+                        {"|"}
+                    </span>
+                    <div className='ekesto-plugin-meta__links'>
+                        <span className='ekesto-plugin-meta__link'>
+                            <a
+                                href='https://wpcacheautopilot.com/docs/'
+                                target='_blank'
+                                title={__(
+                                    "View documentation",
+                                    "cache-autopilot",
+                                )}
+                                rel='noopener noreferrer'
+                            >
+                                {__("Docs", "cache-autopilot")}
+                                <small
+                                    className='wp-exclude-emoji'
+                                    aria-hidden='true'
+                                >
+                                    ↗
+                                </small>
+                            </a>
+                        </span>
+                        {typeof cachePluginSetupUrl === "string" &&
+                            cachePluginSetupUrl && (
+                                <>
+                                    <span
+                                        className='ekesto-plugin-meta__separator'
+                                        aria-hidden='true'
                                     >
-                                        {__(
-                                            "Cache plugin setup",
-                                            "cache-autopilot",
-                                        )}
-                                        <small
-                                            className='wp-exclude-emoji'
-                                            aria-hidden='true'
+                                        {"|"}
+                                    </span>
+                                    <span className='ekesto-plugin-meta__link'>
+                                        <a
+                                            href={cachePluginSetupUrl}
+                                            target='_blank'
+                                            rel='noopener noreferrer'
+                                            title={
+                                                cachePluginSetupTitle ??
+                                                __(
+                                                    "View cache plugin setup",
+                                                    "cache-autopilot",
+                                                )
+                                            }
                                         >
-                                            ↗
-                                        </small>
-                                    </a>
-                                </span>
-                            </>
-                        )}
+                                            {__(
+                                                "Cache plugin setup",
+                                                "cache-autopilot",
+                                            )}
+                                            <small
+                                                className='wp-exclude-emoji'
+                                                aria-hidden='true'
+                                            >
+                                                ↗
+                                            </small>
+                                        </a>
+                                    </span>
+                                </>
+                            )}
+                        <span
+                            className='ekesto-plugin-meta__separator'
+                            aria-hidden='true'
+                        >
+                            {"|"}
+                        </span>
+                        <span className='ekesto-plugin-meta__link'>
+                            <a
+                                href='https://wpcacheautopilot.com/support/'
+                                target='_blank'
+                                rel='noopener noreferrer'
+                                title={__("Get support", "cache-autopilot")}
+                            >
+                                {__("Support", "cache-autopilot")}
+                                <small
+                                    className='wp-exclude-emoji'
+                                    aria-hidden='true'
+                                >
+                                    ↗
+                                </small>
+                            </a>
+                        </span>
+                    </div>
                 </div>
             </div>
 
