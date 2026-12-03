@@ -97,10 +97,6 @@ final class FlyingPressAdapter implements CacheAdapterInterface, UrlPurgeCapable
             return;
         }
 
-        if (!AdapterSignalGuard::shouldProcessSignal('flyingpress', $hook, 'global_invalidation')) {
-            return;
-        }
-
         $this->emitFullInvalidationFromCacheClear('flyingpress');
     }
 

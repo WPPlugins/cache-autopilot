@@ -253,9 +253,10 @@ final class Queue
      *
      * @param string $runId Expected active run identifier.
      * @param array<string,mixed> $state Queue state to persist.
+     * @param array<string,mixed>|null $expectedState Optional snapshot that must still match.
      * @return bool True when the state was persisted for the expected run.
      */
-    public static function setIfRunOwned(string $runId, array $state): bool
+    public static function setIfRunOwned(string $runId, array $state, ?array $expectedState = null): bool
     {
         global $wpdb;
 
@@ -282,6 +283,10 @@ final class Queue
             return false;
         }
 
+        if ($expectedState !== null && $currentState !== $expectedState) {
+            return false;
+        }
+
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic run-owned queue transition prevents superseded runners from restoring stale state.
         $updated = $wpdb->update(
             $wpdb->options,
@@ -305,6 +310,76 @@ final class Queue
         }
 
         return true;
+    }
+
+    /**
+     * Stop the selected run and discard its URLs, buffers, and coalesced full intent.
+     *
+     * @param string $runId Run selected by the administrator.
+     * @return bool True when the selected run was stopped.
+     */
+    public static function stopRun(string $runId): bool
+    {
+        $storedLock = self::readRunLock();
+        $lease = $storedLock === null ? [] : maybe_unserialize($storedLock);
+
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            $state = self::getAuthoritativeState();
+            if (!self::hasActiveRun($state) || ($state['run_id'] ?? '') !== $runId) {
+                return false;
+            }
+
+            $idle = self::defaultState();
+            $idle['last_activity'] = (int) $state['last_activity'];
+            if (!self::setIfRunOwned($runId, $idle, $state)) {
+                continue;
+            }
+
+            if (is_array($lease) && isset($lease['token']) && is_string($lease['token'])) {
+                self::releaseRunLock($lease['token']);
+            }
+
+            Logger::finishRun(
+                $runId,
+                'stopped',
+                self::getTotalUrls($state),
+                (int) $state['warmed'],
+                (int) $state['failed'],
+                __('Warmup stopped manually.', 'cache-autopilot')
+            );
+            self::discardStoppedRunBuffer(self::OPTION_PREPARING_BUFFER, $runId);
+            self::discardStoppedRunBuffer(self::OPTION_TARGETED_BUFFER, $runId);
+
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Delete a stopped run's buffer without deleting a replacement run's buffer.
+     *
+     * @param string $optionName Preparing or targeted buffer option.
+     * @param string $runId Stopped run identifier.
+     * @return void
+     */
+    private static function discardStoppedRunBuffer(string $optionName, string $runId): void
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Read the exact buffer for a conditional delete.
+        $storedValue = $wpdb->get_var($wpdb->prepare(
+            "SELECT option_value FROM `{$wpdb->options}` WHERE option_name = %s LIMIT 1",
+            $optionName
+        ));
+        $buffer = is_string($storedValue) ? maybe_unserialize($storedValue) : [];
+        if (!is_array($buffer) || ($buffer['run_id'] ?? '') !== $runId) {
+            return;
+        }
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A new warmup may already have written its own buffer.
+        $wpdb->delete($wpdb->options, ['option_name' => $optionName, 'option_value' => $storedValue], ['%s', '%s']);
+        self::forgetOptionRuntimeCache($optionName);
     }
 
     /**
@@ -343,7 +418,7 @@ final class Queue
     public static function clearIfRunOwned(string $runId): bool
     {
         $runId = trim($runId);
-        $currentState = self::get();
+        $currentState = self::getAuthoritativeState();
         $currentRunId = (string) ($currentState['run_id'] ?? '');
         if ($runId === '' || $currentRunId !== $runId) {
             Debug::log('Queue::clearIfRunOwned skipped', [
@@ -361,7 +436,10 @@ final class Queue
         $state = self::defaultState();
         $state['last_activity'] = $lastActivity;
 
-        update_option(self::OPTION_STATE, self::normalizeState($state), false);
+        if (!self::setIfRunOwned($runId, $state, $currentState)) {
+            return false;
+        }
+
         self::clearPreparingBufferIfRunOwned($runId);
         self::clearTargetedBufferIfRunOwned($runId);
 
@@ -3000,6 +3078,20 @@ final class Queue
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A late worker must not delete a reclaimed lease.
         $wpdb->delete($wpdb->options, ['option_name' => self::OPTION_RUN_LOCK, 'option_value' => $stored], ['%s', '%s']);
         self::forgetOptionRuntimeCache(self::OPTION_RUN_LOCK);
+    }
+
+    /**
+     * Check that a batch still holds its lease before it starts another URL.
+     *
+     * @param string $token Token returned by acquireRunLock().
+     * @return bool True when the lease still belongs to this batch.
+     */
+    public static function ownsRunLock(string $token): bool
+    {
+        $stored = self::readRunLock();
+        $lease = $stored === null ? [] : maybe_unserialize($stored);
+
+        return $token !== '' && is_array($lease) && ($lease['token'] ?? '') === $token;
     }
 
     /**

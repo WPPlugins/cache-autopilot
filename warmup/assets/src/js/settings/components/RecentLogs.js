@@ -316,7 +316,11 @@ export default function RecentLogs({
                                                             ) : null}
                                                         </code>
                                                     </td>
-                                                    <td>{log.status || ""}</td>
+                                                    <td>
+                                                        {log.status === "stopped"
+                                                            ? __("Stopped", "cache-autopilot")
+                                                            : log.status || ""}
+                                                    </td>
                                                     <td>
                                                         {formatProgressValue(
                                                             log.status,

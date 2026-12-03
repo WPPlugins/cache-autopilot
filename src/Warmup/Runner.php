@@ -211,7 +211,7 @@ final class Runner
             }
 
             Logger::transitionPendingToRunning($runId);
-            self::processRunningQueue($state, $perBatch, $throttle, $maxBatch, $timeout);
+            self::processRunningQueue($state, $perBatch, $throttle, $maxBatch, $timeout, $lockToken);
 
         } catch (PreparationLeaseLost) {
             Debug::warn('PREPARE_ABORT', [
@@ -590,10 +590,17 @@ final class Runner
      * @param int $throttle Optional delay between URLs.
      * @param int $maxBatch Maximum batch duration in seconds.
      * @param int $timeout Per-request HTTP timeout.
+     * @param string $lockToken Lease token for the active batch.
      * @return void
      */
-    private static function processRunningQueue(array $state, int $perBatch, int $throttle, int $maxBatch, int $timeout): void
-    {
+    private static function processRunningQueue(
+        array $state,
+        int $perBatch,
+        int $throttle,
+        int $maxBatch,
+        int $timeout,
+        string $lockToken
+    ): void {
         $urls = isset($state['urls']) && is_array($state['urls']) ? array_values($state['urls']) : [];
         $cursor = isset($state['cursor']) ? (int) $state['cursor'] : 0;
         $runId = isset($state['run_id']) ? (string) $state['run_id'] : '';
@@ -712,6 +719,10 @@ final class Runner
 
             if ($processed > 0 && $throttle > 0) {
                 sleep($throttle);
+            }
+
+            if (!Queue::ownsRunLock($lockToken)) {
+                return;
             }
 
             $elapsed = (float) (microtime(true) - $start);
@@ -1581,7 +1592,9 @@ final class Runner
             return;
         }
 
-        Queue::clearIfRunOwned($runId);
+        if (!Queue::clearIfRunOwned($runId)) {
+            return;
+        }
 
         if (!empty($coalesced['has_intent'])) {
             $trigger = trim((string) ($coalesced['latest_trigger'] ?? ''));

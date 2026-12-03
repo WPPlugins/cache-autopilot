@@ -12,18 +12,18 @@ export default function SimpleModePanel({
   onIncludeNonPublicPostTypesChange,
 }) {
   return (
-    <PostTypeVisibilityChecklist
-      postTypeCatalog={postTypeCatalog}
-      selectedPostTypes={configuredPostTypes}
-      onTogglePostType={onTogglePostType}
-      includeNonPublicPostTypes={includeNonPublicPostTypes}
-      onIncludeNonPublicPostTypesChange={onIncludeNonPublicPostTypesChange}
-      helperText={__(
-        "Public post types are shown by default. Selected non-public post types remain visible.",
-        "cache-autopilot",
-      )}
-      emptyMessage={__("No post types found.", "cache-autopilot")}
-      classNamePrefix="ekesto-simple-panel"
-    />
+      <PostTypeVisibilityChecklist
+          postTypeCatalog={postTypeCatalog}
+          selectedPostTypes={configuredPostTypes}
+          onTogglePostType={onTogglePostType}
+          includeNonPublicPostTypes={includeNonPublicPostTypes}
+          onIncludeNonPublicPostTypesChange={onIncludeNonPublicPostTypesChange}
+          helperText={__(
+              "Select post types to configure their invalidation rules.",
+              "cache-autopilot",
+          )}
+          emptyMessage={__("No post types found.", "cache-autopilot")}
+          classNamePrefix='ekesto-simple-panel'
+      />
   );
 }

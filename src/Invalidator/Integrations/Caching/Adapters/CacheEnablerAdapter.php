@@ -3,12 +3,14 @@ declare(strict_types=1);
 
 namespace Ekesto\CacheInvalidator\Integrations\Caching\Adapters;
 
+use Ekesto\CacheInvalidator\Core\EmissionHelper;
+use Ekesto\CacheInvalidator\Core\GlobalInvalidationExecutor;
 use Ekesto\CacheInvalidator\Integrations\Caching\AdapterSignalGuard;
 use Ekesto\CacheInvalidator\Integrations\Caching\CacheAdapterInterface;
 use Ekesto\CacheInvalidator\Integrations\Caching\CacheAdapterUrlNormalizer;
-use Ekesto\CacheInvalidator\Integrations\Caching\EmitsFullInvalidationFromCacheClear;
 use Ekesto\CacheInvalidator\Integrations\Caching\EmitsSingleTargetCacheAdapterInvalidation;
 use Ekesto\CacheInvalidator\Integrations\Caching\UrlPurgeCapableAdapterInterface;
+use Ekesto\CacheInvalidator\Support\Debug;
 
 /**
  * Cache Enabler adapter.
@@ -17,7 +19,6 @@ use Ekesto\CacheInvalidator\Integrations\Caching\UrlPurgeCapableAdapterInterface
  */
 final class CacheEnablerAdapter implements CacheAdapterInterface, UrlPurgeCapableAdapterInterface
 {
-    use EmitsFullInvalidationFromCacheClear;
     use EmitsSingleTargetCacheAdapterInvalidation;
 
     /**
@@ -80,31 +81,39 @@ final class CacheEnablerAdapter implements CacheAdapterInterface, UrlPurgeCapabl
      */
     public function registerHooks(): void
     {
-        // Settings button path:
-        // options.php -> validate_settings() -> clear_site_cache().
-        // The submit button adds cache_enabler[clear_site_cache_on_saved_settings].
-        add_filter('cache_enabler_settings_before_validation', function ($settings) {
-            if (is_array($settings) && !empty($settings['clear_site_cache_on_saved_settings'])) {
-                $this->emitFullInvalidationFromCacheClear('cache_enabler');
-            }
-
-            return $settings;
-        }, 10, 1);
-
-        add_action('cache_enabler_complete_cache_cleared', function (): void {
-            $this->emitFullInvalidationFromCacheClear('cache_enabler');
-        }, 10, 0);
-
-        add_action('cache_enabler_site_cache_cleared', function (): void {
-            $this->emitFullInvalidationFromCacheClear('cache_enabler');
-        }, 10, 0);
-
-        // Backward compatibility for older Cache Enabler versions.
-        add_action('ce_action_cache_cleared', function (): void {
-            $this->emitFullInvalidationFromCacheClear('cache_enabler');
-        }, 10, 0);
-
+        add_action('cache_enabler_site_cache_cleared', fn () => $this->handleSiteCacheCleared(), 10, 0);
         add_action('cache_enabler_page_cache_cleared', [$this, 'handleManualSingleTargetPurge'], 10, 2);
+    }
+
+    /**
+     * Hand off each native site purge after Cache Enabler confirms the site cache is empty.
+     * @return void
+     */
+    private function handleSiteCacheCleared(): void
+    {
+        if (AdapterSignalGuard::isSuppressed()) {
+            return;
+        }
+
+        if ((defined('WP_DEBUG') && WP_DEBUG) || Debug::enabled()) {
+            Debug::log('cache_plugin_clear_detected', [
+                'source' => 'cache_enabler',
+                'hook' => 'cache_enabler_site_cache_cleared',
+            ]);
+        }
+
+        GlobalInvalidationExecutor::markGlobalInvalidationRun();
+
+        EmissionHelper::emit([], [
+            'trigger_class' => 'system',
+            'trigger_event' => 'cache_plugin_cleared',
+            'trigger_post_id' => 0,
+            'trigger_post_type' => '',
+            'reason' => 'cache_plugin_clear',
+            'resolution' => 'GLOBAL_INVALIDATION',
+            'intent' => 'GLOBAL_INVALIDATION',
+            'source' => 'cache_enabler',
+        ]);
     }
 
     /**

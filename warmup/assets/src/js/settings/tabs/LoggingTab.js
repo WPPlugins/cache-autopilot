@@ -32,6 +32,7 @@ export default function LoggingTab({
 }) {
     const logging = options.logging || {};
     const [runningNow, setRunningNow] = useState(false);
+    const [stopping, setStopping] = useState(false);
     const { createSuccessNotice, createErrorNotice } = useDispatch(noticesStore);
 
     const runtimeDefaults = window.EkestoCacheWarmup?.runtimeDefaults ?? {};
@@ -70,6 +71,28 @@ export default function LoggingTab({
         }
     };
 
+    const handleStopWarmup = async () => {
+        setStopping(true);
+        try {
+            const response = await apiFetch({
+                path: "/ekesto-cache-warmup/v1/stop-warmup",
+                method: "POST",
+                data: { run_id: queueRuntime.run_id },
+            });
+            await onRunSuccess?.(response);
+        } catch (err) {
+            createErrorNotice(
+                err?.message || __("Failed to stop warmup.", "cache-autopilot"),
+                {
+                    type: "snackbar",
+                    icon: <Icon icon={errorIcon} />,
+                },
+            );
+        } finally {
+            setStopping(false);
+        }
+    };
+
     const handleRefreshRecentLogs = async () => {
         if (typeof onRefreshRecentLogs !== "function") {
             return;
@@ -95,6 +118,7 @@ export default function LoggingTab({
             <CustomSection
                 title={__("Recent runs", "cache-autopilot")}
                 helpUrl={LOGGING_PANEL_HELP_URLS.recentRuns}
+                columns={2}
             >
                 <div className='ecw-manual-run'>
                     <Button
@@ -102,6 +126,7 @@ export default function LoggingTab({
                         onClick={handleRunNow}
                         disabled={
                             runningNow ||
+                            stopping ||
                             !queueRuntimeLoaded ||
                             !queueRuntime.run_now_actionable
                         }
@@ -112,22 +137,47 @@ export default function LoggingTab({
                     </Button>
                     <p className='ecw-manual-run__description mb-lg'>
                         {__(
-                            "Executes the next queued warmup batch immediately. Useful if WP-Cron is delayed or disabled.",
+                            "Run the next queued batch without waiting for WP-Cron.",
                             "cache-autopilot",
                         )}
                     </p>
                 </div>
 
-                <RecentLogs
-                    logs={recentLogs}
-                    logsMeta={recentLogsMeta}
-                    loading={recentLogsLoading}
-                    error={recentLogsError}
-                    tz={logsTimezone}
-                    onRefresh={handleRefreshRecentLogs}
-                    onLoadRemaining={onLoadAllRecentLogs}
-                    canLoadRemaining={canLoadAllRecentLogs}
-                />
+                <div className='ecw-manual-run'>
+                    <Button
+                        variant='secondary'
+                        onClick={handleStopWarmup}
+                        disabled={
+                            stopping ||
+                            !queueRuntimeLoaded ||
+                            !queueRuntime.queue_active ||
+                            !queueRuntime.run_id
+                        }
+                        isBusy={stopping}
+                        className='ecw-manual-run__button'
+                    >
+                        {__("Stop Current Warmup", "cache-autopilot")}
+                    </Button>
+                    <p className='ecw-manual-run__description mb-lg'>
+                        {__(
+                            "Discards the remaining work for this run.",
+                            "cache-autopilot",
+                        )}
+                    </p>
+                </div>
+
+                <div className='ecw-recent-logs'>
+                    <RecentLogs
+                        logs={recentLogs}
+                        logsMeta={recentLogsMeta}
+                        loading={recentLogsLoading}
+                        error={recentLogsError}
+                        tz={logsTimezone}
+                        onRefresh={handleRefreshRecentLogs}
+                        onLoadRemaining={onLoadAllRecentLogs}
+                        canLoadRemaining={canLoadAllRecentLogs}
+                    />
+                </div>
             </CustomSection>
 
             <CustomSection
@@ -137,7 +187,10 @@ export default function LoggingTab({
             >
                 <NextNumberControl
                     label={__("Log retention", "cache-autopilot")}
-                    help={__("Days to keep run logs. Default: 30.", "cache-autopilot")}
+                    help={__(
+                        "Days to keep run logs. Default: 30.",
+                        "cache-autopilot",
+                    )}
                     value={logging.retention_days ?? ""}
                     placeholder={String(loggingDefaults.retention_days ?? "")}
                     onChange={(value) =>

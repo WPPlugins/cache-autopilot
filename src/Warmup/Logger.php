@@ -465,14 +465,20 @@ final class Logger
             $formats[] = '%s';
         }
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Operational terminal-state write to the plugin-owned warmup log table.
-        $updated = $wpdb->update(
-            $table,
-            $data,
-            ['run_id' => $runId],
-            $formats,
-            ['%s']
-        );
+        $assignments = [];
+        $args = [$table];
+        foreach ($data as $column => $value) {
+            $assignments[] = '%i = ' . $formats[count($assignments)];
+            $args[] = $column;
+            $args[] = $value;
+        }
+        $args[] = $runId;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- Identifiers and values use placeholders. A late worker must not overwrite a stopped run.
+        $updated = $wpdb->query($wpdb->prepare(
+            "UPDATE %i SET " . implode(', ', $assignments) . " WHERE run_id = %s AND status <> 'stopped'",
+            $args
+        ));
 
         if ($updated === false) {
             Debug::error('Logger::finishRun failed', [

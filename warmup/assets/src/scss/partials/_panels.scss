@@ -111,6 +111,14 @@
             flex: 0 0 calc((100% - #{$spacing-lg}) / 2);
         }
 
+        &--2-columns > .ecw-recent-logs {
+            display: flex;
+            flex-direction: column;
+            flex-basis: 100%;
+            gap: $spacing-lg;
+            min-width: 0;
+        }
+
         &--3-columns > * {
             flex: 0 0 calc((100% - (#{$spacing-lg} * 2)) / 3);
         }

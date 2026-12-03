@@ -1130,7 +1130,10 @@ final class Triggers
     }
 
     /**
-     * Enqueue a full warm, but debounce duplicates that happen in the same PHP request.
+     * Enqueue a full warmup once per blog and trigger in this request.
+     * @param string $trigger Queue trigger.
+     * @param array<string,mixed> $meta Trigger metadata.
+     * @return void
      */
     private static function enqueueFullDebounced(string $trigger, array $meta = []): void
     {
@@ -1261,23 +1264,26 @@ final class Triggers
     }
 
     /**
-     * Returns true if we've already handled this trigger during THIS PHP request.
+     * Check whether the current blog has handled this trigger in this PHP request.
      *
      * Notes:
      * - This is *request-scoped*, not time-scoped:
      *   - It will NOT block a second user click (which is a new request).
-     * - It WILL block duplicate invalidation events fired in the same request.
+     * - It blocks duplicate invalidation events on the same blog in the request.
+     * @param string $trigger Queue trigger.
+     * @return bool
      */
     private static function isDuplicateTriggerInSameRequest(string $trigger): bool
     {
         static $seen = [];
+        $blogId = get_current_blog_id();
 
-        if (!isset($seen[$trigger])) {
-            $seen[$trigger] = true;
-            return false;
+        if (isset($seen[$blogId][$trigger])) {
+            return true;
         }
 
-        return true;
+        $seen[$blogId][$trigger] = true;
+        return false;
     }
 
 }

@@ -103,6 +103,19 @@ final class RestController
             'permission_callback' => static fn(): bool => Access::userCanManage(),
         ]);
 
+        register_rest_route(Settings::REST_NAMESPACE, '/stop-warmup', [
+            'methods' => 'POST',
+            'callback' => [self::class, 'restStopWarmup'],
+            'permission_callback' => static fn(): bool => Access::userCanManage(),
+            'args' => [
+                'run_id' => [
+                    'required' => true,
+                    'type' => 'string',
+                    'format' => 'uuid',
+                ],
+            ],
+        ]);
+
         register_rest_route(Settings::REST_NAMESPACE, '/run-full', [
             'methods' => 'POST',
             'callback' => [self::class, 'restRunFull'],
@@ -384,6 +397,24 @@ final class RestController
 
         $response = new \WP_REST_Response($result, $httpStatus);
         return self::applyRestNoCache($response);
+    }
+
+    /**
+     * Stop the warmup run selected in the Recent runs panel.
+     *
+     * @param \WP_REST_Request $request REST request with the selected run ID.
+     * @return \WP_REST_Response Stop response.
+     */
+    public static function restStopWarmup(\WP_REST_Request $request): \WP_REST_Response
+    {
+        $stopped = Queue::stopRun((string) $request->get_param('run_id'));
+
+        return self::applyRestNoCache(new \WP_REST_Response([
+            'success' => $stopped,
+            'message' => $stopped
+                ? __('Warmup stopped.', 'cache-autopilot')
+                : __('Could not stop this warmup. Reload the logs and try again if it is still active.', 'cache-autopilot'),
+        ], $stopped ? 200 : 409));
     }
 
     /**
