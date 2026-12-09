@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Ekesto\CacheInvalidator\Core;
 
+use Ekesto\CacheInvalidator\ContentVisibility;
 use Ekesto\CacheInvalidator\Integrations\Caching\CacheAdapterInterface;
 use Ekesto\CacheInvalidator\Integrations\Caching\LiteSpeedHttpPurgeDelivery;
 use Ekesto\CacheInvalidator\Integrations\Caching\UrlPurgeCapableAdapterInterface;
@@ -111,6 +112,10 @@ final class PurgeCoordinator
         $postIds = array_values(array_unique(array_filter(array_map('absint', $postIds), static fn(int $id): bool => $id > 0)));
         $urls = array_values(array_unique(array_filter(array_map(static fn($url): string => trim((string) $url), $urls))));
 
+        // These inputs belong to post-save preparation, outside the public filter context.
+        $configuredTargets = $triggerContext['_configured_post_targets'] ?? null;
+        $singularFallback = $triggerContext['_singular_self_fallback'] ?? '';
+        unset($triggerContext['_configured_post_targets'], $triggerContext['_singular_self_fallback']);
         $fanoutContext = self::buildFanoutContext($triggerContext);
         // Published post IDs are content targets even for taxonomy or deferred triggers.
         if ($postIds !== [] && !in_array(strtolower((string) ($fanoutContext['intent'] ?? '')), ['global', 'global_invalidation'], true)) {
@@ -132,6 +137,20 @@ final class PurgeCoordinator
             || ($publicPostSelection && $targetMode === FanoutPolicy::MODE_SAME_LANGUAGE);
         $fanoutMode = $preserveResolvedPostIds ? FanoutPolicy::MODE_SAME_LANGUAGE : $targetMode;
         $fanoutLanguages = FanoutPolicy::resolveTargetLanguages($resolver, $effectiveTriggerLanguage, $fanoutContext, $fanoutMode);
+        $configuredResult = [];
+        if (
+            $configuredTargets !== null
+            && $targetMode === FanoutPolicy::MODE_RESOLVED_TARGETS
+            && ($fanoutContext['resolver_key'] ?? '') === 'wpml'
+            && $resolver !== null && $resolver->isActive()
+            && $effectiveTriggerLanguage !== null
+        ) {
+            $localizedIds = self::localizeConfiguredPages($configuredTargets['ids'], $resolver, $effectiveTriggerLanguage);
+            $configuredOnlyIds = array_diff($configuredTargets['ids'], $configuredTargets['independent_ids']);
+            $postIds = TrustDecider::normalizePostIds(array_merge(array_diff($postIds, $configuredOnlyIds), $localizedIds));
+            $configuredResult['localized_configured_post_ids'] = $localizedIds;
+        }
+
         $paginationUrls = [];
         $paginationContext = [];
         $localizedPagination = false;
@@ -183,7 +202,18 @@ final class PurgeCoordinator
         if ($exactUrls !== []) {
             $expandedUrls = array_values(array_unique(array_merge($expandedUrls, $exactUrls)));
         }
-        $purgeUrls = $purgeOnlyUrls === [] ? $expandedUrls : array_values(array_unique(array_merge($expandedUrls, $purgeOnlyUrls)));
+        $purgeUrls = $expandedUrls;
+        if (is_string($singularFallback) && $singularFallback !== '') {
+            $fallbackPurgeUrls = FanoutPolicy::expandUrls([$singularFallback], $resolver, $fanoutLanguages);
+            $purgeUrls = array_values(array_unique(array_merge($purgeUrls, $fallbackPurgeUrls)));
+            if (ContentVisibility::isPublicCacheTargetUrl($singularFallback)) {
+                $eligibleFallbackUrls = array_filter($fallbackPurgeUrls, [ContentVisibility::class, 'isPublicCacheTargetUrl']);
+                $expandedUrls = array_values(array_unique(array_merge($expandedUrls, $eligibleFallbackUrls)));
+            }
+        }
+        if ($purgeOnlyUrls !== []) {
+            $purgeUrls = array_values(array_unique(array_merge($purgeUrls, $purgeOnlyUrls)));
+        }
         if ($prepare && LiteSpeedHttpPurgeDelivery::supportsPreparedDelivery($adapter)) {
             $plan = self::prepareResolvedTargets($postIds, $purgeUrls, $adapter, $resolver, $fanoutLanguages, $preserveResolvedPostIds, $publicPostSelection);
             return array_merge($plan, [
@@ -194,7 +224,7 @@ final class PurgeCoordinator
                 'pagination_urls' => $paginationUrls,
                 'pagination_context' => $paginationContext,
                 'localized_pagination' => $localizedPagination,
-            ]);
+            ], $configuredResult);
         }
         $deliveryRequired = LiteSpeedHttpPurgeDelivery::requiresHttpDelivery($adapter);
         $execution = $deliveryRequired && !$preserveResolvedPostIds
@@ -229,7 +259,29 @@ final class PurgeCoordinator
             'localized_pagination' => $localizedPagination,
             'litespeed_http_delivery_required' => $deliveryRequired,
             'litespeed_http_delivery_confirmed' => $deliveryConfirmed,
-        ];
+        ] + $configuredResult;
+    }
+
+    /**
+     * Resolve selected page groups to existing pages in the trigger language.
+     *
+     * @param int[] $pageIds Configured page IDs.
+     * @param LanguageResolverInterface $resolver Active WPML resolver.
+     * @param string $language Trigger language.
+     * @return int[]
+     */
+    private static function localizeConfiguredPages(array $pageIds, LanguageResolverInterface $resolver, string $language): array
+    {
+        $localized = [];
+        foreach ($pageIds as $pageId) {
+            $translatedId = $resolver->mapObjectId($pageId, 'page', $language);
+            if ($translatedId !== null && get_post_type($translatedId) === 'page'
+                && $resolver->getTriggerLanguage($translatedId) === $language) {
+                $localized[] = $translatedId;
+            }
+        }
+
+        return TrustDecider::normalizePostIds($localized);
     }
 
     /**

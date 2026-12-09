@@ -102,7 +102,7 @@ final class TrustDecider
             }
 
             $url = ContentVisibility::resolvePreciseUrlForPost($post);
-            if ($url !== '') {
+            if (ContentVisibility::isPublicCacheTargetUrl($url)) {
                 $urls[] = $url;
             }
         }
@@ -117,7 +117,10 @@ final class TrustDecider
             return $urls;
         }
 
-        return self::normalizeUrls(FanoutPolicy::expandUrls($urls, $resolver, $fanoutLanguages));
+        return array_values(array_filter(
+            FanoutPolicy::expandUrls($urls, $resolver, $fanoutLanguages),
+            [ContentVisibility::class, 'isPublicCacheTargetUrl']
+        ));
     }
 
     /**

@@ -1732,7 +1732,10 @@ final class InvalidationEngine
                         continue;
                     }
 
-                    $purgedUrls[] = $resolver->mapPermalink($url, $language);
+                    $url = $resolver->mapPermalink($url, $language);
+                    if (ContentVisibility::isPublicCacheTargetUrl($url)) {
+                        $purgedUrls[] = $url;
+                    }
                 }
             }
         } finally {
@@ -1829,7 +1832,8 @@ final class InvalidationEngine
                     }
                     $url = self::resolvePreciseEmissionUrlForPostId((int) $translatedId, $publicPostSelection);
                     $url = $url === '' ? '' : $resolver->mapPermalink($url, $language);
-                    if ($publicPostSelection && !ContentVisibility::isPublicCacheTargetUrl($url)) {
+                    $canEmit = ContentVisibility::isPublicCacheTargetUrl($url);
+                    if ($publicPostSelection && !$canEmit) {
                         continue;
                     }
                     if (!array_key_exists($translatedId, $seen)) {
@@ -1838,7 +1842,7 @@ final class InvalidationEngine
                             $operations[] = ['kind' => 'post', 'post_id' => (int) $translatedId, 'language' => $language];
                         }
                     }
-                    if ($seen[$translatedId] && $url !== '') {
+                    if ($seen[$translatedId] && $canEmit) {
                         $urls[] = $url;
                     }
                 }
@@ -1899,10 +1903,11 @@ final class InvalidationEngine
                 if (!$publicPostSelection) {
                     $url = self::resolvePreciseEmissionUrlForPostId($postId);
                     $url = $url !== '' && $language !== null ? $resolver->mapPermalink($url, $language) : $url;
+                    if (!ContentVisibility::isPublicCacheTargetUrl($url)) {
+                        continue;
+                    }
                 }
-                if ($url !== '') {
-                    $urls[] = $url;
-                }
+                $urls[] = $url;
             }
         } finally {
             $resolver->switchLanguage($previousLanguage);
@@ -2000,6 +2005,7 @@ final class InvalidationEngine
         )));
         $enabledConfiguredPostTypes = [];
         $selectedTargetPostIds = [];
+        $eligibleSelectedPostIds = [];
         $targetPostIds = [];
         $archiveUrls = [];
         $archivePaginationUrls = [];
@@ -2043,7 +2049,6 @@ final class InvalidationEngine
             if ($targetMode === 'selected') {
                 $configuredSelectedIds = $settingsRepository->getPostTypeTargetPageIds($configuredPostType);
                 $selectedTargetPostIds = array_merge($selectedTargetPostIds, $configuredSelectedIds);
-                $targetPostIds = array_merge($targetPostIds, $configuredSelectedIds);
                 continue;
             }
 
@@ -2066,7 +2071,7 @@ final class InvalidationEngine
                 $postId,
                 $reason,
                 count($enabledConfiguredPostTypes),
-                count($targetPostIds)
+                count(TrustDecider::normalizePostIds(array_merge($targetPostIds, $selectedTargetPostIds)))
             ));
         }
 
@@ -2157,6 +2162,9 @@ final class InvalidationEngine
             Debug::log('no enabled configured post types matched');
         } else {
             $configuredTargetingPath = true;
+            if (empty($mapping['matched']) || ($mapping['mode'] ?? 'append') !== 'replace') {
+                $eligibleSelectedPostIds = $selectedTargetPostIds;
+            }
             self::$processedInRequest[$postId] = true;
 
             if ($isPubliclyQueryable) {
@@ -2294,9 +2302,10 @@ final class InvalidationEngine
             return;
         }
 
-        // Phase 2 SYNC/ASYNC partition — capture the configured (pre-expansion) target page IDs.
-        // This is the "selected targets" component of the SYNC subset and is lost after flat expansion.
+        // Keep the non-selected immediate IDs for the synchronous partition before flat expansion.
         $configuredTargetPostIds = TrustDecider::normalizePostIds($targetPostIds);
+
+        $targetPostIdsBeforeRelationships = [];
 
         if (!empty($enabledConfiguredPostTypes)) {
             // Post type expansion is flat target expansion.
@@ -2306,6 +2315,12 @@ final class InvalidationEngine
                 $enabledConfiguredPostTypes,
                 $settingsRepository,
                 $triggerLanguage
+            );
+        }
+        if ($eligibleSelectedPostIds !== []) {
+            // Retain the legacy order for non-directional delivery without losing independent IDs.
+            $targetPostIdsBeforeRelationships = ContentVisibility::normalizePostIds(
+                array_merge($targetPostIds, $eligibleSelectedPostIds)
             );
         }
 
@@ -2328,6 +2343,7 @@ final class InvalidationEngine
 
         $finalCombinedTargetedEmpty =
             empty($targetPostIds)
+            && empty($eligibleSelectedPostIds)
             && empty($archiveUrls)
             && empty($untrustedUrlTargets);
 
@@ -2384,6 +2400,7 @@ final class InvalidationEngine
             );
             $finalCombinedTargetedEmpty =
                 empty($targetPostIds)
+                && empty($eligibleSelectedPostIds)
                 && empty($archiveUrls)
                 && empty($untrustedUrlTargets);
         }
@@ -2428,6 +2445,7 @@ final class InvalidationEngine
 
         $finalCombinedTargetedEmpty =
             empty($targetPostIds)
+            && empty($eligibleSelectedPostIds)
             && empty($archiveUrls)
             && empty($untrustedUrlTargets);
 
@@ -2467,7 +2485,18 @@ final class InvalidationEngine
             $purgeContext['fallback_reason'] = '';
         }
 
-        $urlTargets = TrustDecider::normalizeUrls(array_merge($archiveUrls, $untrustedUrlTargets));
+        if ($eligibleSelectedPostIds !== []) {
+            $purgeContext['_configured_post_targets'] = [
+                'ids' => $eligibleSelectedPostIds,
+                'independent_ids' => array_values(array_intersect($eligibleSelectedPostIds, $targetPostIds)),
+            ];
+            $targetPostIds = TrustDecider::normalizePostIds(array_merge($targetPostIdsBeforeRelationships, $targetPostIds));
+        }
+
+        if ($untrustedUrlTargets !== []) {
+            $purgeContext['_singular_self_fallback'] = $untrustedUrlTargets[0];
+        }
+        $urlTargets = TrustDecider::normalizeUrls($archiveUrls);
         $renamedPermalink = $previousPermalink !== '' && in_array($postId, $targetPostIds, true)
             ? ContentVisibility::resolvePreciseUrlForPost($post)
             : '';
@@ -2511,6 +2540,9 @@ final class InvalidationEngine
         $purgedUrlsDirectly = $result['purged_urls_directly'] ?? [];
         $purgeSkippedUrls = $result['purge_skipped_urls'] ?? [];
         if (empty($purgedUrls)) {
+            if (!empty($result['delivery_pending']) && !empty($result['operations'])) {
+                PurgeCoordinator::submitPrepared($result, [], $purgeContext, purgeOnly: true);
+            }
             Debug::log('$purgedUrls is empty (no target pages selected?)');
             return;
         }
@@ -2530,7 +2562,9 @@ final class InvalidationEngine
             $fanoutLanguages,
             $preserveResolvedPostIds
         );
-        $trustedSelectedPostIds = $selectedTargetPostIds;
+        $localizedSelectedPostIds = $result['localized_configured_post_ids'] ?? null;
+        unset($result['localized_configured_post_ids']);
+        $trustedSelectedPostIds = $localizedSelectedPostIds ?? $selectedTargetPostIds;
 
         if ($isExcludedPostTypeDirectTargeting) {
             $trustedSelectedPostIds = array_merge(
@@ -2539,13 +2573,14 @@ final class InvalidationEngine
             );
         }
 
+        $trustedSelectedUrls = TrustDecider::resolveTrustedUrlsForSelectedPostIds(
+            $trustedSelectedPostIds,
+            $resolver,
+            $fanoutLanguages,
+            $preserveResolvedPostIds
+        );
         $trustedUrls = TrustDecider::trustedUrlsFromOriginUrls([
-            TrustDecider::ORIGIN_SELECTED => TrustDecider::resolveTrustedUrlsForSelectedPostIds(
-                $trustedSelectedPostIds,
-                $resolver,
-                $fanoutLanguages,
-                $preserveResolvedPostIds
-            ),
+            TrustDecider::ORIGIN_SELECTED => $trustedSelectedUrls,
             TrustDecider::ORIGIN_DATE_ARCHIVES => FanoutPolicy::expandUrls(
                 $dateArchiveUrls,
                 $resolver,
@@ -2596,7 +2631,7 @@ final class InvalidationEngine
             'trigger_post_id' => $postId,
             'trigger_post_type' => $postType,
             'groups' => $enabledConfiguredPostTypes,
-            'post_ids' => $targetPostIds,
+            'post_ids' => $localizedSelectedPostIds === null ? $targetPostIds : $result['post_ids'],
             'urls' => [],
             'archives' => $archiveUrls,
             'date_archives' => $dateArchiveUrls,
@@ -2637,14 +2672,18 @@ final class InvalidationEngine
         //   - trigger archive URLs (already resolved into $archiveUrls for this post)
         // The sync subset is then intersected with $purgedUrls so we never emit a URL
         // that wasn't actually purged. The async remainder is enqueued for the processor.
-        $syncSelectedUrls = [];
+        // Localized selections already have precise URLs resolved in their own language.
+        $syncSelectedUrls = $localizedSelectedPostIds === null ? [] : $trustedSelectedUrls;
+        if ($localizedSelectedPostIds === null) {
+            $configuredTargetPostIds = TrustDecider::normalizePostIds(array_merge($eligibleSelectedPostIds, $configuredTargetPostIds));
+        }
         foreach ($configuredTargetPostIds as $configuredPostId) {
             $configuredPost = get_post((int) $configuredPostId);
             if (!$configuredPost instanceof \WP_Post) {
                 continue;
             }
             $configuredUrl = ContentVisibility::resolvePreciseUrlForPost($configuredPost);
-            if ($configuredUrl !== '') {
+            if (ContentVisibility::isPublicCacheTargetUrl($configuredUrl)) {
                 $syncSelectedUrls[] = $configuredUrl;
             }
         }
@@ -2656,7 +2695,7 @@ final class InvalidationEngine
             // permalink so the sync subset still carries the trigger's own URL for
             // downstream purge bookkeeping.
             $fallback = get_permalink($postId);
-            if (is_string($fallback) && $fallback !== '') {
+            if (is_string($fallback) && ContentVisibility::isPublicCacheTargetUrl($fallback)) {
                 $triggerSelfUrl = $fallback;
                 Debug::log('selfurl_fallback', [
                     'post_id' => $postId,
@@ -2669,7 +2708,7 @@ final class InvalidationEngine
             $syncSelectedUrls,
             $relationshipTrustedUrls,
             $archiveUrls,
-            $triggerSelfUrl !== '' ? [$triggerSelfUrl] : []
+            ContentVisibility::isPublicCacheTargetUrl($triggerSelfUrl) ? [$triggerSelfUrl] : []
         ));
 
         // Constrain sync subset to URLs actually purged (keeps emission honest).
@@ -4270,7 +4309,7 @@ final class InvalidationEngine
         $urls = [];
         foreach ($postIds as $postId) {
             $permalink = get_permalink($postId);
-            if (!is_string($permalink) || trim($permalink) === '') {
+            if (!is_string($permalink) || !ContentVisibility::isPublicCacheTargetUrl(trim($permalink))) {
                 continue;
             }
 
@@ -4287,7 +4326,10 @@ final class InvalidationEngine
             return $urls;
         }
 
-        return TrustDecider::normalizeUrls(FanoutPolicy::expandUrls($urls, $resolver, $fanoutLanguages));
+        return array_values(array_filter(
+            FanoutPolicy::expandUrls($urls, $resolver, $fanoutLanguages),
+            [ContentVisibility::class, 'isPublicCacheTargetUrl']
+        ));
     }
 
     /**
@@ -4362,7 +4404,9 @@ final class InvalidationEngine
             }
 
             $url = $resolver->mapPermalink($url, $lang);
-            $urls[] = $url;
+            if (ContentVisibility::isPublicCacheTargetUrl($url)) {
+                $urls[] = $url;
+            }
         }
 
         return array_values(array_unique($urls));
@@ -4382,8 +4426,11 @@ final class InvalidationEngine
             return '';
         }
 
-        return $publicPostSelection
-            ? ContentVisibility::resolvePublicCacheTargetUrl($post)
-            : ContentVisibility::resolvePreciseUrlForPost($post);
+        if ($publicPostSelection) {
+            return ContentVisibility::resolvePublicCacheTargetUrl($post);
+        }
+
+        $url = ContentVisibility::resolvePreciseUrlForPost($post);
+        return ContentVisibility::isPublicCacheTargetUrl($url) ? $url : '';
     }
 }

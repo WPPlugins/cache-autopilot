@@ -4,7 +4,7 @@ Tags: cache, cache purge, preload, cache clearing, performance
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.6.2
+Stable tag: 1.6.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -232,17 +232,12 @@ Fluent Forms PRO standalone pages with pretty URLs are also supported, even outs
 
 *Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.*
 
-= 1.6.2 =
+= 1.6.3 =
 
-*Release Date 3rd December 2026*
+*Release Date 9th December 2026*
 
-* Enhancement: Button added to stop the current cache warmup from Recent runs.
-* Enhancement: Made settings UI wording clearer.
-* Fix: FlyingPress – After you use Purge Everything, Cache Autopilot now correctly preloads your pages in the background.
-* Fix: Cache Enabler – Background preload now starts only after the site cache has been cleared, preventing premature and duplicate invalidation signals.
-* Fix: Breeze – REST and manual cache purges now correctly trigger background preload after the affected cache entries have been cleared.
-* Fix: WordPress Multisite – Full cache warmup is now correctly scheduled for each affected site when multiple sites are purged in the same request.
-* Compatibility: Tested with WordPress 7.2 RC4.
-* [PRO] Security: Updated the PRO licensing SDK to Freemius 2.13.5, which tightens opt-in permissions and improves how account messages are displayed.
+* Fix: Prevented unintended homepage warmups when updating post types with query-based singular permalinks.
+* Enhancement: Updated screenshots.
+* [PRO] Fix: WPML – Updating translated content now correctly refreshes the corresponding language version of configured target pages.
 
 [View the full changelog](https://ekesto.github.io/cache-autopilot-site/docs/changelog/cache-autopilot/)
