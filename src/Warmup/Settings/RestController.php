@@ -79,6 +79,20 @@ final class RestController
             'permission_callback' => static fn(): bool => Access::userCanManage(),
         ]);
 
+        register_rest_route(Settings::REST_NAMESPACE, Settings::REST_ENABLED_ROUTE, [
+            'methods' => 'POST',
+            'callback' => [self::class, 'restSetEnabled'],
+            'permission_callback' => static fn(): bool => Access::userCanManage(),
+            'args' => [
+                'enabled' => [
+                    'required' => true,
+                    'type' => 'boolean',
+                    'validate_callback' => static fn(mixed $value, \WP_REST_Request $request): bool =>
+                        is_bool($request->get_json_params()['enabled'] ?? null),
+                ],
+            ],
+        ]);
+
         register_rest_route(Settings::REST_NAMESPACE, '/logs', [
             'methods' => 'GET',
             'callback' => [self::class, 'restGetLogs'],
@@ -116,10 +130,17 @@ final class RestController
             ],
         ]);
 
-        register_rest_route(Settings::REST_NAMESPACE, '/run-full', [
+        register_rest_route(Settings::REST_NAMESPACE, ManualRefresh::REST_ROUTE, [
             'methods' => 'POST',
             'callback' => [self::class, 'restRunFull'],
             'permission_callback' => static fn(): bool => Access::userCanManage(),
+            'args' => [
+                'source' => [
+                    'type' => 'string',
+                    'enum' => [ManualRefresh::SETTINGS_SOURCE, ManualRefresh::TOOLBAR_SOURCE],
+                    'default' => ManualRefresh::SETTINGS_SOURCE,
+                ],
+            ],
         ]);
 
         register_rest_route(Settings::REST_NAMESPACE, '/diagnostics', [
@@ -235,6 +256,30 @@ final class RestController
         return self::applyRestNoCache($response);
     }
 
+    /**
+     * Set the explicit Warmup state without resubmitting the settings form.
+     *
+     * @param \WP_REST_Request $request Authorized toolbar request.
+     * @return \WP_REST_Response Confirmed stored state or a structured rejection.
+     */
+    public static function restSetEnabled(\WP_REST_Request $request): \WP_REST_Response
+    {
+        $enabled = $request->get_json_params()['enabled'] ?? null;
+        if (!is_bool($enabled)) {
+            return self::applyRestNoCache(new \WP_REST_Response([
+                'code' => 'warmup_invalid_state',
+                'message' => __('Choose whether to pause or enable warmup.', 'cache-autopilot'),
+            ], 400));
+        }
+
+        Repository::setGeneralEnabled($enabled);
+        $saved = Repository::isEnabled('general.enabled');
+
+        return self::applyRestNoCache(new \WP_REST_Response([
+            'success' => $saved === $enabled,
+            'enabled' => $saved,
+        ], $saved === $enabled ? 200 : 409));
+    }
     /**
      * Return the latest warmup logs.
      *
@@ -418,39 +463,25 @@ final class RestController
     }
 
     /**
-     * Schedule a full warmup run through the existing trigger/queue flow.
+     * Run the existing manual refresh flow and acknowledge its observable result.
      *
      * @param mixed $request REST request object.
      * @return \WP_REST_Response Run-full response.
      */
     public static function restRunFull($request)
     {
-        if (!Repository::isEnabled('general.enabled')) {
-            $response = new \WP_REST_Response([
-                'success' => false,
-                'code' => 'warmup_paused',
-                'message' => __('Warmup is paused. Enable warmup before scheduling a full warmup.', 'cache-autopilot'),
-            ], 409);
+        $trigger = $request->get_param('source') === ManualRefresh::TOOLBAR_SOURCE
+            ? 'manual:admin_bar' : 'manual:settings_general';
+        $result = Triggers::requestManualFullRefresh($trigger);
+        $notices = ManualRefresh::notices();
+        $code = isset($notices[$result]) ? $result : ManualRefresh::UNKNOWN;
+        $notice = $notices[$code];
 
-            return self::applyRestNoCache($response);
-        }
-
-        if (!Triggers::enqueueManualFullWarmup('manual:settings_general')) {
-            $response = new \WP_REST_Response([
-                'success' => false,
-                'code' => 'eci_unavailable',
-                'message' => __('Cache Invalidator authority is unavailable. Full refresh request was not dispatched.', 'cache-autopilot'),
-            ], 409);
-
-            return self::applyRestNoCache($response);
-        }
-
-        $response = new \WP_REST_Response([
-            'success' => true,
-            'message' => __('Full refresh requested via Cache Invalidator.', 'cache-autopilot'),
-        ], 200);
-
-        return self::applyRestNoCache($response);
+        return self::applyRestNoCache(new \WP_REST_Response([
+            'success' => $code === ManualRefresh::REQUESTED,
+            'code' => $code,
+            'message' => $notice['message'],
+        ], $notice['status']));
     }
 
     /**

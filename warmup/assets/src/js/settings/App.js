@@ -5,6 +5,7 @@ import { Button, TabPanel, Modal, Icon, Notice } from "@wordpress/components";
 import { __, sprintf } from "@wordpress/i18n";
 import { check, error } from "@wordpress/icons";
 import apiFetch from "@wordpress/api-fetch";
+import { requestFullRefresh, syncWarmupToolbar, WARMUP_STATE_CHANGED } from "../manual-refresh";
 import ecwLogo from "../../../images/ecw-logo.svg";
 import { getProductBranding } from "@cache-autopilot/warmup-branding";
 
@@ -20,7 +21,6 @@ import {
     PRIORITY_PAGES_PATH,
     RECENT_LOGS_PATH,
     REST_PATH,
-    RUN_FULL_PATH,
     SERVER_TIME_PATH,
     SITEMAP_STATUS_PATH,
     SITEMAP_STATUS_REFRESH_PATH,
@@ -68,12 +68,14 @@ export default function App() {
         ? window.EkestoCacheWarmup.pluginVersion
         : "";
     const isPremium = window.EkestoCacheWarmup?.isPremium === true;
+    const manualRefresh = window.EkestoCacheWarmup?.manualRefresh;
     const cachePluginSetupUrl = window.EkestoCacheWarmup?.cachePluginSetupUrl;
     const cachePluginSetupTitle = window.EkestoCacheWarmup?.cachePluginSetupTitle;
     const defaults = window.EkestoCacheWarmup?.defaults || {};
     const initial = window.EkestoCacheWarmup?.initial || defaults;
     const [options, setOptions] = useState(initial);
     const [originalOptions, setOriginalOptions] = useState(initial);
+    const savedWarmupEnabled = useRef(initial?.general?.enabled);
     const [isSaving, setIsSaving] = useState(false);
     const [runFullBusy, setRunFullBusy] = useState(false);
     const [showResetModal, setShowResetModal] = useState(false);
@@ -609,72 +611,6 @@ export default function App() {
         };
     }, [selectedTab, isPageVisible, fetchQueueRuntime, fetchRecentLogs]);
 
-    const syncAdminBarWarmupState = useCallback((enabled) => {
-        if (typeof enabled !== "boolean") {
-            return;
-        }
-
-        const rootLink = document.querySelector(
-            "#wp-admin-bar-ekesto-cache-warmup > .ab-item",
-        );
-        const stateLink = document.querySelector(
-            "#wp-admin-bar-ekesto-cache-warmup-state > .ab-item",
-        );
-        const toggleLink = document.querySelector(
-            "#wp-admin-bar-ekesto-cache-warmup-toggle > .ab-item",
-        );
-        const runFullNode = document.querySelector(
-            "#wp-admin-bar-ekesto-cache-warmup-run-full",
-        );
-
-        if (stateLink) {
-            stateLink.textContent = enabled
-                ? __("Warmup: Active", "cache-autopilot")
-                : __("Warmup: Paused", "cache-autopilot");
-        }
-
-        if (toggleLink) {
-            toggleLink.textContent = enabled
-                ? __("Pause warmup", "cache-autopilot")
-                : __("Enable warmup", "cache-autopilot");
-
-            const href = toggleLink.getAttribute("href");
-            if (href) {
-                try {
-                    const url = new URL(href, window.location.origin);
-                    url.searchParams.set("enabled", enabled ? "0" : "1");
-                    toggleLink.setAttribute("href", url.toString());
-                } catch {
-                    // Keep current URL when browser URL parsing is unavailable.
-                }
-            }
-        }
-
-        if (runFullNode) {
-            runFullNode.classList.toggle("ecw-adminbar-hidden", !enabled);
-        }
-
-        if (rootLink) {
-            const iconWrap = rootLink.querySelector(".ecw-adminbar-icon-wrap");
-            if (iconWrap) {
-                const existingBadge = iconWrap.querySelector(
-                    ".ecw-adminbar-pause-indicator",
-                );
-
-                if (enabled) {
-                    if (existingBadge) {
-                        existingBadge.remove();
-                    }
-                } else if (!existingBadge) {
-                    const badge = document.createElement("span");
-                    badge.className = "ecw-adminbar-pause-indicator";
-                    badge.setAttribute("aria-hidden", "true");
-                    iconWrap.appendChild(badge);
-                }
-            }
-        }
-    }, []);
-
     useEffect(() => {
         let cleanupTableShadows = () => {};
         const frameId = requestAnimationFrame(() => {
@@ -699,9 +635,20 @@ export default function App() {
             return;
         }
 
-        setIsSaving(true);
+        const toolbar = document.getElementById("wp-admin-bar-ekesto-cache-warmup");
+        if (toolbar?.dataset.warmupChanging) {
+            createErrorNotice(__("A warmup change is in progress. Try saving again in a moment.", "cache-autopilot"), {
+                type: "snackbar",
+                icon: <Icon icon={error} />,
+            });
+            return;
+        }
         const toSend = buildCleanPayload(defaults, payloadOptions);
         const previousSitemapUrls = new Set(parseSitemapUrls(originalOptions?.general?.sitemaps || ""));
+        if (toolbar) {
+            toolbar.dataset.settingsSaving = "true";
+        }
+        setIsSaving(true);
 
         try {
             const response = await apiFetch({
@@ -715,7 +662,13 @@ export default function App() {
                 setOriginalOptions(result);
 
                 if (typeof result?.general?.enabled === "boolean") {
-                    syncAdminBarWarmupState(result.general.enabled);
+                    savedWarmupEnabled.current = result.general.enabled;
+                    syncWarmupToolbar(result.general.enabled, manualRefresh?.warmup ?? {
+                        active: __("Warmup: Active", "cache-autopilot"),
+                        paused: __("Warmup: Paused", "cache-autopilot"),
+                        pause: __("Pause automatic warmup", "cache-autopilot"),
+                        enable: __("Enable automatic warmup", "cache-autopilot"),
+                    });
                 }
             }
 
@@ -760,6 +713,9 @@ export default function App() {
                 icon: <Icon icon={error} />,
             });
         } finally {
+            if (toolbar) {
+                delete toolbar.dataset.settingsSaving;
+            }
             setIsSaving(false);
         }
     };
@@ -793,6 +749,9 @@ export default function App() {
 
     // Reset all settings
     const handleResetAll = async () => {
+        if (document.getElementById("wp-admin-bar-ekesto-cache-warmup")?.dataset.warmupChanging) {
+            return;
+        }
         setOptions(defaults);
         setShowResetModal(false);
         await saveAll(defaults, false);
@@ -802,6 +761,27 @@ export default function App() {
             icon: <Icon icon={check} />,
         });
     };
+
+    useEffect(() => {
+        const applyToolbarState = ({ detail: enabled }) => {
+            if (typeof enabled !== "boolean") {
+                return;
+            }
+
+            const previouslySaved = savedWarmupEnabled.current;
+            savedWarmupEnabled.current = enabled;
+            setOriginalOptions((current) => ({
+                ...current,
+                general: { ...current.general, enabled },
+            }));
+            setOptions((current) => current.general?.enabled === previouslySaved
+                ? { ...current, general: { ...current.general, enabled } }
+                : current);
+        };
+
+        document.addEventListener(WARMUP_STATE_CHANGED, applyToolbarState);
+        return () => document.removeEventListener(WARMUP_STATE_CHANGED, applyToolbarState);
+    }, []);
 
     // Dirty state detection
     const isDirty = hasDirtyOptions(options, originalOptions);
@@ -876,32 +856,24 @@ export default function App() {
 
         setRunFullBusy(true);
         try {
-            await apiFetch({
-                path: RUN_FULL_PATH,
-                method: "POST",
-            });
+            const code = await requestFullRefresh(manualRefresh, "settings_general");
+            const result = manualRefresh?.notices?.[code];
 
-            createSuccessNotice(__("Full warmup scheduled successfully.", "cache-autopilot"), {
+            if (code !== "refresh_requested") {
+                createErrorNotice(
+                    result?.message ?? __("Refresh is unavailable.", "cache-autopilot"),
+                    { type: "snackbar", icon: <Icon icon={error} /> },
+                );
+                return;
+            }
+
+            createSuccessNotice(result.message, {
                 type: "snackbar",
                 icon: <Icon icon={check} />,
             });
 
             setRecentLogsLoaded(false);
-            fetchRecentLogs({ force: true })
-                .catch(console.error);
-        } catch (err) {
-            console.error(err);
-            const isPaused = err?.data?.code === "warmup_paused" || err?.status === 409;
-
-            createErrorNotice(
-                isPaused
-                    ? __("Warmup is paused. Enable warmup and save settings first.", "cache-autopilot")
-                    : __("Failed to schedule full warmup.", "cache-autopilot"),
-                {
-                    type: "snackbar",
-                    icon: <Icon icon={error} />,
-                },
-            );
+            fetchRecentLogs({ force: true }).catch(console.error);
         } finally {
             setRunFullBusy(false);
         }

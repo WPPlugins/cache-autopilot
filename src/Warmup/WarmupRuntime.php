@@ -10,6 +10,7 @@ use Ekesto\CacheWarmup\Settings\Actions\RunNowAction;
 use Ekesto\CacheWarmup\Settings\Actions\SitemapRefreshAction;
 use Ekesto\CacheWarmup\Settings\AdminBarMenu;
 use Ekesto\CacheWarmup\Settings\AdminPage;
+use Ekesto\CacheWarmup\Settings\ManualRefresh;
 use Ekesto\CacheWarmup\Settings\PriorityPagesCache;
 use Ekesto\CacheWarmup\Settings\Repository;
 use Ekesto\CacheWarmup\Settings\RestController;
@@ -166,8 +167,8 @@ final class WarmupRuntime
         add_action('wp_enqueue_scripts', [AdminBarMenu::class, 'enqueueFrontendStyles']);
         add_action('wp_before_admin_bar_render', [AdminBarMenu::class, 'registerMenuBeforeRender'], PHP_INT_MAX);
 
-        add_action('admin_post_ekesto_cache_warmup_toggle_enabled', [AdminBarAction::class, 'handleToggleEnabled']);
-        add_action('admin_post_ekesto_cache_warmup_run_full', [AdminBarAction::class, 'handleRunFullWarmup']);
+        add_action('admin_post_' . AdminBarAction::TOGGLE_ACTION, [AdminBarAction::class, 'handleToggleEnabled']);
+        add_action('admin_post_' . ManualRefresh::ADMIN_POST_ACTION, [AdminBarAction::class, 'handleRunFullWarmup']);
 
         self::$adminBarHooksRegistered = true;
     }

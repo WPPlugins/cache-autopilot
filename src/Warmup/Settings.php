@@ -16,6 +16,7 @@ final class Settings
     public const OPTION_GROUP = 'ekesto_cache_warmup_group';
     public const PAGE_SLUG = 'cache-autopilot-warmup';
     public const REST_NAMESPACE = 'ekesto-cache-warmup/v1';
+    public const REST_ENABLED_ROUTE = '/enabled';
 
     public const DEFAULT_ENABLED = true;
     public const DEFAULT_SITEMAPS = '';

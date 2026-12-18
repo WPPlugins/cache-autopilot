@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Ekesto\CacheWarmup;
 
+use Ekesto\CacheAutopilot\ManualRefreshResult;
+use Ekesto\CacheInvalidator\Listeners\SystemInvalidationListener;
 use Ekesto\CacheWarmup\Debug;
 use Ekesto\CacheWarmup\Integrations\InvalidatorAdapterGate;
 use Ekesto\CacheWarmup\Multilingual\AdapterFactory;
@@ -79,6 +81,64 @@ final class Triggers
      */
     public static function enqueueManualFullWarmup(string $trigger = 'manual:settings_general'): bool
     {
+        return self::dispatchManualFullRefresh($trigger, self::manualRefreshCorrelationId());
+    }
+
+    /**
+     * Submit an interactive request and report what the canonical listener observed.
+     *
+     * @param string $trigger Trigger identifier for logging metadata.
+     * @return string Manual refresh result code.
+     */
+    public static function requestManualFullRefresh(string $trigger): string
+    {
+        if (!self::isWarmupEnabled()) {
+            return 'warmup_paused';
+        }
+
+        if (Lifecycle::isUpgradeInProgress()) {
+            return 'refresh_maintenance';
+        }
+
+        if (has_action('ekesto_ci_manual_full_refresh', [SystemInvalidationListener::class, 'handleManualFullRefresh']) === false) {
+            return 'eci_unavailable';
+        }
+
+        $correlationId = self::manualRefreshCorrelationId();
+        try {
+            return ManualRefreshResult::capture($correlationId, static function () use ($trigger, $correlationId): void {
+                self::dispatchManualFullRefresh($trigger, $correlationId);
+            });
+        } catch (\Throwable $error) {
+            Debug::warn('ECW manual full refresh outcome unknown', [
+                'correlation_id' => $correlationId,
+                'exception' => $error->getMessage(),
+            ]);
+            return 'refresh_outcome_unknown';
+        }
+    }
+
+    /**
+     * Generate the correlation ID shared by logs and the manual action result.
+     *
+     * @return string Request correlation ID.
+     */
+    private static function manualRefreshCorrelationId(): string
+    {
+        return function_exists('wp_generate_uuid4')
+            ? ('ecw-' . wp_generate_uuid4())
+            : ('ecw-' . md5(uniqid('ecw', true)));
+    }
+
+    /**
+     * Dispatch the existing manual trigger with its established log attribution.
+     *
+     * @param string $trigger Trigger identifier.
+     * @param string $correlationId Request correlation ID.
+     * @return bool Whether the signal was dispatched.
+     */
+    private static function dispatchManualFullRefresh(string $trigger, string $correlationId): bool
+    {
         if ($trigger === '') {
             $trigger = 'manual:settings_general';
         }
@@ -89,10 +149,6 @@ final class Triggers
         if ($triggerEvent === '') {
             $triggerEvent = 'manual_settings_general';
         }
-
-        $correlationId = function_exists('wp_generate_uuid4')
-            ? ('ecw-' . wp_generate_uuid4())
-            : ('ecw-' . md5(uniqid('ecw', true)));
 
         Debug::log('ECW manual full refresh requested via ECI', [
             'trigger' => $trigger,

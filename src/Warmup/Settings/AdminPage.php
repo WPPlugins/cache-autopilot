@@ -20,7 +20,6 @@ use Ekesto\CacheAutopilot\ProEntitlement;
 final class AdminPage
 {
     private const NOTICE_QUERY_ARG = 'ekesto_cache_warmup_notice';
-    private const NOTICE_FULL_QUEUED = 'full_queued';
     private const NOTICE_SITEMAP_REFRESH_REQUESTED = 'sitemap_refresh_requested';
     private const MISSING_SITEMAP_NOTICE_ID = 'ekesto-ecw-missing-sitemap-notice';
     private const MISSING_SITEMAP_TOGGLE_EVENT = 'ekesto-cache-warmup:sitemap-presence';
@@ -108,8 +107,10 @@ final class AdminPage
     public static function enqueueAdminAssets(string $hook): void
     {
         self::enqueueGlobalAdminStyles();
+        $isWarmupSettings = self::isPluginPageHook($hook);
+        AdminBarMenu::enqueueRefreshScript();
 
-        if (!self::isPluginPageHook($hook)) {
+        if (!$isWarmupSettings) {
             return;
         }
 
@@ -197,6 +198,7 @@ final class AdminPage
             'runtimeDefaults' => Repository::runtimeDefaults(),
             'phpLimits' => self::phpExecutionLimits(),
             'initial' => Repository::all(),
+            'manualRefresh' => ManualRefresh::clientConfig(),
             'tuningStats' => [
                 'sample_count_window' => $windowSamples,
                 'sample_count_total' => (int) ($tuningData['sample_count_total'] ?? 0),
@@ -440,9 +442,7 @@ final class AdminPage
 
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only admin notice display after nonce-protected action redirect.
         $notice = sanitize_key(wp_unslash((string) $_GET[self::NOTICE_QUERY_ARG]));
-        if ($notice === self::NOTICE_FULL_QUEUED) {
-            $message = __('Full warmup queued.', 'cache-autopilot');
-        } elseif ($notice === self::NOTICE_SITEMAP_REFRESH_REQUESTED) {
+        if ($notice === self::NOTICE_SITEMAP_REFRESH_REQUESTED) {
             $message = __('Sitemap refresh requested. Cache Warmup will retry it in the background.', 'cache-autopilot');
         } else {
             return;

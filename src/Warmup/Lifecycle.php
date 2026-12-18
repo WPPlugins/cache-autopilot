@@ -266,20 +266,28 @@ final class Lifecycle
     }
 
     /**
-     * Acquire a short-lived lock to avoid concurrent upgrade runs.
+     * Check whether version reconciliation has a live upgrade lock.
      *
-     * @return bool
+     * @return bool Whether reconciliation is in progress.
+     */
+    public static function isUpgradeInProgress(): bool
+    {
+        $startedAt = (int) get_option(self::UPGRADE_LOCK_OPTION, 0);
+        return $startedAt > 0 && ($startedAt + self::UPGRADE_LOCK_TTL) > time();
+    }
+
+    /**
+     * Acquire the version reconciliation lock.
+     *
+     * @return bool Whether the lock was acquired.
      */
     private static function acquireUpgradeLock(): bool
     {
-        $now = time();
-        $current = (int) get_option(self::UPGRADE_LOCK_OPTION, 0);
-
-        if ($current > 0 && ($current + self::UPGRADE_LOCK_TTL) > $now) {
+        if (self::isUpgradeInProgress()) {
             return false;
         }
 
-        update_option(self::UPGRADE_LOCK_OPTION, $now, false);
+        update_option(self::UPGRADE_LOCK_OPTION, time(), false);
         return true;
     }
 

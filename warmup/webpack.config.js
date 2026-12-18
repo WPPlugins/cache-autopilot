@@ -24,6 +24,7 @@ module.exports = {
     ...defaultConfig,
     entry: {
         "js/settings": path.resolve(__dirname, "assets/src/js/settings.js"),
+        "js/admin-bar-refresh": path.resolve(__dirname, "assets/src/js/admin-bar-refresh.js"),
         "css/admin": path.resolve(__dirname, "assets/src/scss/admin.scss"),
         "css/settings": path.resolve(__dirname, "assets/src/scss/settings.scss"),
     },

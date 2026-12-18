@@ -521,6 +521,9 @@ final class Repository
         $general = isset($current['general']) && is_array($current['general'])
             ? $current['general']
             : [];
+        if ((bool) ($general['enabled'] ?? false) === $enabled) {
+            return;
+        }
 
         $payload = [
             '__active_group' => 'general',

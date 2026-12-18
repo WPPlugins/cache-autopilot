@@ -3,9 +3,11 @@ declare(strict_types=1);
 
 namespace Ekesto\CacheWarmup\Settings;
 
-use Ekesto\CacheWarmup\WarmupRuntime;
+use Ekesto\CacheAutopilot\PluginMetadata;
 use Ekesto\CacheWarmup\Settings;
+use Ekesto\CacheWarmup\Settings\Actions\AdminBarAction;
 use Ekesto\CacheWarmup\Support\Access;
+use Ekesto\CacheWarmup\WarmupRuntime;
 
 /**
  * WordPress admin bar operational controls for Cache Warmup.
@@ -38,6 +40,8 @@ final class AdminBarMenu
             'id' => self::ROOT_NODE_ID,
             'title' => self::rootLabelHtml($isEnabled),
             'href' => $settingsUrl,
+            'meta' => ['html' => '<span class="ecw-adminbar-refresh-badge" aria-hidden="true" hidden></span>'
+                . '<span class="screen-reader-text" data-refresh-announcement aria-live="polite" aria-atomic="true"></span>'],
         ]);
 
         $adminBar->add_node([
@@ -56,15 +60,23 @@ final class AdminBarMenu
                 ? esc_html__('Pause automatic warmup', 'cache-autopilot')
                 : esc_html__('Enable automatic warmup', 'cache-autopilot'),
             'href' => self::toggleUrl(!$isEnabled),
+            'meta' => [
+                'target' => '_blank',
+                'rel' => 'noopener noreferrer',
+                'html' => '<p class="ab-item ecw-adminbar-toggle-notice" data-toggle-notice hidden></p>',
+            ],
         ]);
 
         $adminBar->add_node([
             'id' => self::RUN_FULL_NODE_ID,
             'parent' => self::ROOT_NODE_ID,
             'title' => esc_html__('Trigger full cache refresh', 'cache-autopilot'),
-            'href' => self::runFullUrl(),
+            'href' => ManualRefresh::confirmationUrl(),
             'meta' => [
                 'class' => $isEnabled ? '' : 'ecw-adminbar-hidden',
+                'target' => '_blank',
+                'rel' => 'noopener noreferrer',
+                'html' => self::refreshNoticeHtml(),
             ],
         ]);
 
@@ -104,6 +116,37 @@ final class AdminBarMenu
         }
 
         AdminPage::enqueueGlobalAdminStyles();
+        self::enqueueRefreshScript();
+    }
+
+    /**
+     * Load the toolbar controller where its controls can be used, including when paused.
+     *
+     * @return void
+     */
+    public static function enqueueRefreshScript(): void
+    {
+        if (!self::shouldRender()) {
+            return;
+        }
+
+        $script = 'build/js/admin-bar-refresh.js';
+        $metadata = 'build/js/admin-bar-refresh.asset.php';
+        if (!is_file(WarmupRuntime::path() . $script) || !is_file(WarmupRuntime::path() . $metadata)) {
+            return;
+        }
+
+        $asset = require WarmupRuntime::path() . $metadata;
+        $handle = 'ekesto-cache-warmup-admin-bar-refresh';
+        wp_enqueue_script($handle, WarmupRuntime::url() . $script, [], $asset['version'] ?? PluginMetadata::VERSION, true);
+        $config = ManualRefresh::clientConfig() + [
+            'toggleUrl' => rest_url(Settings::REST_NAMESPACE . Settings::REST_ENABLED_ROUTE),
+            'enabling' => __('Enabling automatic warmup…', 'cache-autopilot'),
+            'pausing' => __('Pausing automatic warmup…', 'cache-autopilot'),
+            'toggleUnknown' => __('Could not confirm the warmup setting.', 'cache-autopilot'),
+            'settingsSaving' => __('Try again when the save finishes.', 'cache-autopilot'),
+        ];
+        wp_add_inline_script($handle, 'window.EkestoCacheWarmupRefresh = ' . wp_json_encode($config) . ';', 'before');
     }
 
     /**
@@ -137,37 +180,40 @@ final class AdminBarMenu
     }
 
     /**
-     * Build a nonce-protected URL for the warmup toggle admin-post action.
+     * Build the read-only confirmation URL for the warmup toggle.
      *
      * @param bool $enabled Target enabled state to persist.
-     * @return string Nonce-protected action URL.
+     * @return string Confirmation URL.
      */
     private static function toggleUrl(bool $enabled): string
     {
-        $url = add_query_arg(
+        return add_query_arg(
             [
-                'action' => 'ekesto_cache_warmup_toggle_enabled',
+                'action' => AdminBarAction::TOGGLE_ACTION,
                 'enabled' => $enabled ? '1' : '0',
             ],
             admin_url('admin-post.php')
         );
-
-        return wp_nonce_url($url, 'ekesto_cache_warmup_toggle_enabled');
     }
 
     /**
-     * Build a nonce-protected URL for full warmup enqueueing from the admin bar.
+     * Render a notification and recovery controls as siblings of the toolbar action link.
      *
-     * @return string Nonce-protected action URL.
+     * @return string Notice markup.
      */
-    private static function runFullUrl(): string
+    private static function refreshNoticeHtml(): string
     {
-        $url = add_query_arg(
-            ['action' => 'ekesto_cache_warmup_run_full'],
-            admin_url('admin-post.php')
-        );
-
-        return wp_nonce_url($url, 'ekesto_cache_warmup_run_full');
+        return '<section class="ab-item ecw-adminbar-refresh-notice" tabindex="-1" hidden>'
+            . '<div class="ecw-adminbar-refresh-heading"><span data-refresh-heading></span>'
+            . '<span class="ecw-adminbar-refresh-icon" aria-hidden="true"></span></div>'
+            . '<p data-refresh-description hidden></p>'
+            . '<div class="ecw-adminbar-refresh-actions" hidden>'
+            . '<button type="button" data-refresh-retry hidden>' . esc_html__('Retry', 'cache-autopilot') . '</button>'
+            . '<a data-refresh-log target="_blank" rel="noopener noreferrer" hidden>' . esc_html__('Show log', 'cache-autopilot') . '</a>'
+            . '<a data-refresh-settings target="_blank" rel="noopener noreferrer" hidden>' . esc_html__('Open settings', 'cache-autopilot') . '</a>'
+            . '<a data-refresh-docs target="_blank" rel="noopener noreferrer" hidden>' . esc_html__('Troubleshoot', 'cache-autopilot') . '</a>'
+            . '<button type="button" data-refresh-dismiss aria-label="' . esc_attr__('Dismiss refresh notice', 'cache-autopilot') . '">×</button>'
+            . '</div></section>';
     }
 
     /**

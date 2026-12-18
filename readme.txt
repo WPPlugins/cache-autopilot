@@ -4,74 +4,37 @@ Tags: cache, cache purge, preload, cache clearing, performance
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.6.3
+Stable tag: 1.6.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Keep WordPress cache fresh: automatically find, purge and preload affected pages through your existing cache plugin.
+Keep WordPress cache fresh after content changes. Automatically purge and preload affected pages through your existing cache plugin.
 
 == Description ==
 
-**Stop manually clearing cache after WordPress changes.**
+**Keep your WordPress cache fresh without manually clearing it after every change.**
 
-A changed post, template or synced pattern can affect pages you never edited. Cache Autopilot finds those affected pages, asks your existing supported cache plugin to purge them, and preloads them safely in the background.
+When you update a post, template or synced pattern, other pages may still display outdated content.
 
-Unaffected pages stay cached where possible.
+Cache Autopilot combines automatic detection with configurable page targets to determine which pages need refreshing. It purges them through your existing supported cache plugin and preloads them safely in the background. Unaffected pages stay cached where possible.
 
-**Configure Cache Autopilot once. Your client publishes normally. The right pages refresh.**
+**Fewer manual cache clears. Less outdated content. Fewer cold-cache requests.**
 
-Watch the full 2-minute overview, or jump straight to the [integration demos](https://youtu.be/ExgS3oXsPbc?si=kuSqMk8xEDrkaygZ&t=51).
+Configure once. Publish as usual.
+
+Watch the 2-minute overview, or jump straight to the [integration demos](https://youtu.be/ExgS3oXsPbc?t=51).
 
 https://www.youtube.com/watch?v=ExgS3oXsPbc
 
 *The video includes examples from both Cache Autopilot Free and PRO.*
 
-Cache Autopilot helps reduce:
-
-* **Stale pages after updates** — shared content refreshes where it actually appears.
-* **Manual cache clearing** — no chasing individual URLs or clearing the whole cache just to be safe.
-* **Cold-cache traffic** — unaffected pages can stay cached while purged pages are preloaded in the background.
-
 = Why WordPress cache can stay stale =
 
-A cache plugin can efficiently purge a URL, but it cannot always know every other page where changed content appears.
+When you update a post, your cache plugin may clear the post itself without clearing other pages that display its content.
 
-A post may appear in a Query Loop on a non-archive page. A synced pattern, template part, shortcode, form, widget or custom block may be reused across the site. WooCommerce product data can appear on shop and taxonomy pages. A shared Elementor component or template can affect multiple frontend URLs.
+A post may appear in a Query Loop on another page. A synced pattern, template part, shortcode, form, widget or custom block may be reused across the site. WooCommerce product data can appear on shop and category pages. A shared Elementor component or template can affect multiple frontend URLs.
 
-Cache Autopilot resolves those connections and refreshes the affected cached pages. If the full impact cannot be determined safely, it can fall back more broadly rather than knowingly leave stale content behind.
-
-= What you get with Cache Autopilot Free =
-
-Cache Autopilot Free is fully usable on its own — upgrade when you need more.
-
-* **Gutenberg & block theme support** — Site Editor templates, template parts, synced patterns, Navigation and global styles. [Learn more](https://wpcacheautopilot.com/docs/supported-integrations/#gutenberg)
-* **WooCommerce support** — products, variations, Shop, product categories and tags, grouped products, upsells and related storefront targets. [Learn more](https://wpcacheautopilot.com/docs/supported-integrations/#woocommerce)
-* **Posts and custom post types** — refresh changed singular content and configured target pages.
-* **Archive targeting & pagination** — independently refresh post type, taxonomy and native Post date archives, with optional paginated archive pages. [Archive settings](https://wpcacheautopilot.com/docs/cache-invalidator/#post-type-archive) · [Pagination behavior](https://wpcacheautopilot.com/docs/cache-invalidator/#paginated-archive-warmup)
-* **Form plugin support** — automatically refresh pages using Contact Form 7, WPForms, Gravity Forms, Ninja Forms and Fluent Forms, including forms inside synced patterns and standalone Fluent Forms pretty URLs. [Learn more](https://wpcacheautopilot.com/docs/supported-integrations/#form-plugins-compatibility)
-* **Site-wide WordPress changes** — menus, widgets, Customizer changes, theme changes and relevant WordPress settings.
-* **Classic themes and custom layouts** — standard content works automatically; targeting and developer filters cover custom setups.
-* **Manual targeting** — explicitly choose pages or post types that should refresh when content changes.
-* **Developer filters** — map post, option, widget and meta changes to affected pages, or trigger cache refreshes from custom WordPress actions, including standalone URLs. [Developer reference](https://wpcacheautopilot.com/docs/developer-reference/#filters)
-* **Background cache preload** — purged pages are rebuilt through paced HTTP requests instead of being left cold. [Warmup and pacing](https://wpcacheautopilot.com/docs/cache-warmup/#batch-execution-and-pacing)
-
-= Supported cache plugins =
-
-Cache Autopilot currently works with:
-
-* [LiteSpeed Cache](https://wordpress.org/plugins/litespeed-cache/) (Free)
-* [WP Rocket](https://wp-rocket.me/)
-* [WP Fastest Cache](https://wordpress.org/plugins/wp-fastest-cache/) (Free) – requires 1.5.2+
-* [WP Optimize](https://wordpress.org/plugins/wp-optimize/) (Free)
-* [Speed Optimizer](https://wordpress.org/plugins/sg-cachepress/) (Free)
-* [FlyingPress](https://flyingpress.com/)
-* [SpeedyCache](https://wordpress.org/plugins/speedycache/) (Free)
-* [Breeze](https://wordpress.org/plugins/breeze/) (Free)
-* [Cache Enabler](https://wordpress.org/plugins/cache-enabler/) (Free)
-
-A supported cache plugin is required. Cache Autopilot depends on reliable URL-level cache purging rather than replacing your cache plugin.
-
-[See cache adapter compatibility and setup notes](https://wpcacheautopilot.com/docs/troubleshooting/#cache-plugin-recommendations).
+Cache Autopilot uses automatic detection and configured page targets to refresh affected pages. If the full impact cannot be determined safely, it can fall back to a broader cache refresh.
 
 = How it works =
 
@@ -82,15 +45,36 @@ A supported cache plugin is required. Cache Autopilot depends on reliable URL-le
 
 This applies to targeted content changes as well as broader events such as shared template, navigation or presentation changes.
 
-= Archive and pagination support =
+= Supported cache plugins =
 
-Post type archives, taxonomy archives and native Post date archives can be enabled independently for each configured post type.
+All of the following cache plugin integrations are included in Cache Autopilot Free:
 
-Optional archive pagination can refresh a bounded number of additional pages beginning with page 2. During warmup, pagination stops at the first page that does not exist instead of requesting deeper pages unnecessarily.
+* [LiteSpeed Cache](https://wordpress.org/plugins/litespeed-cache/)
+* [WP Rocket](https://wp-rocket.me/)
+* [WP Fastest Cache](https://wordpress.org/plugins/wp-fastest-cache/) – requires 1.5.2+
+* [WP-Optimize](https://wordpress.org/plugins/wp-optimize/)
+* [Speed Optimizer](https://wordpress.org/plugins/sg-cachepress/)
+* [FlyingPress](https://flyingpress.com/)
+* [SpeedyCache](https://wordpress.org/plugins/speedycache/)
+* [Breeze](https://wordpress.org/plugins/breeze/)
+* [Cache Enabler](https://wordpress.org/plugins/cache-enabler/)
 
-Date archives include affected year, month and day URLs. If a Post's publication date changes, both the old and new date archives refresh.
+A supported cache plugin is required. Cache Autopilot depends on reliable URL-level cache purging rather than replacing your cache plugin.
 
-[See archive targeting and pagination settings](https://wpcacheautopilot.com/docs/cache-invalidator/#post-type-archive).
+[See cache adapter compatibility and setup notes](https://wpcacheautopilot.com/docs/troubleshooting/#cache-plugin-recommendations).
+
+= What you get with Cache Autopilot Free =
+
+* **Gutenberg & block theme support** — Site Editor templates, template parts, synced patterns, Navigation and global styles. [Learn more](https://wpcacheautopilot.com/docs/supported-integrations/#gutenberg)
+* **WooCommerce support** — products, variations, Shop, product categories and tags, grouped products, upsells and related storefront targets. [Learn more](https://wpcacheautopilot.com/docs/supported-integrations/#woocommerce)
+* **Posts and custom post types** — refresh changed singular content and configured target pages.
+* **Archive targeting & pagination** — refresh post type, taxonomy and native Post date archives independently, including configurable paginated archive pages. [Archive settings](https://wpcacheautopilot.com/docs/cache-invalidator/#post-type-archive) · [Pagination behavior](https://wpcacheautopilot.com/docs/cache-invalidator/#paginated-archive-warmup)
+* **Form plugin support** — automatically refresh pages using Contact Form 7, WPForms, Gravity Forms, Ninja Forms and Fluent Forms, including forms inside synced patterns and standalone Fluent Forms pretty URLs. [Learn more](https://wpcacheautopilot.com/docs/supported-integrations/#form-plugins-compatibility)
+* **Site-wide WordPress changes** — menus, widgets, Customizer changes, theme changes and relevant WordPress settings.
+* **Classic themes and custom layouts** — standard content works automatically; targeting and developer filters cover custom setups.
+* **Manual targeting** — explicitly choose pages or post types that should refresh when content changes.
+* **Developer filters** — map post, option, widget and meta changes to affected pages, or trigger cache refreshes from custom WordPress actions, including standalone URLs. [Developer reference](https://wpcacheautopilot.com/docs/developer-reference/#filters)
+* **Background cache preload** — purged pages are rebuilt through paced HTTP requests instead of being left cold. [Warmup and pacing](https://wpcacheautopilot.com/docs/cache-warmup/#batch-execution-and-pacing)
 
 = Background cache preload =
 
@@ -102,7 +86,7 @@ Full warmups can rebuild the site after broader cache purges, while targeted war
 
 = Cache Autopilot PRO =
 
-PRO adds deeper awareness for sites where content is reused through builders, relationships or multiple languages:
+PRO extends automatic cache refresh to more complex WordPress sites:
 
 * **[Elementor](https://wpcacheautopilot.com/docs/supported-integrations/#elementor)** — Elementor 4.4 compatible. Supports reusable Components, Global Widgets, Saved Templates, Theme Builder templates, Loop Items, Popups, nested references, Display Conditions, Atomic Default Styles and Elementor MCP workflows.
   * [Watch targeted cache refresh for Elementor in action](https://www.youtube.com/watch?v=VfUHFH6KgyY)
@@ -117,11 +101,9 @@ PRO adds deeper awareness for sites where content is reused through builders, re
 
 = Designed to work safely alongside your cache =
 
-Cache Autopilot does not store or serve cached pages and does not replace your caching plugin. It uses the supported cache plugin to purge affected URLs, then rebuilds those pages through normal frontend HTTP requests.
+Cache Autopilot does not store or serve cached pages. Your existing cache plugin remains responsible for that.
 
-Targeted refresh keeps unrelated pages cached whenever possible. When precise targeting is not safe, Cache Autopilot can broaden the refresh instead of silently leaving stale content behind.
-
-Background preload is paced, and every run can be inspected in the Cache Warmup log. Support Debug Mode provides additional diagnostics when needed.
+Background preload adjusts to server response times, and every run can be inspected in the Cache Warmup log. Support Debug Mode provides additional diagnostics when needed.
 
 [Cache targeting settings](https://wpcacheautopilot.com/docs/cache-invalidator/) · [Warmup diagnostics and operation](https://wpcacheautopilot.com/docs/cache-warmup/)
 
@@ -149,11 +131,11 @@ Cache Autopilot resolves those affected pages and refreshes them through your ex
 
 = Does Cache Autopilot clear the entire WordPress cache after every update? =
 
-Usually not. It targets affected URLs whenever they can be determined safely. A broader purge is used only when configured or when targeted resolution cannot safely cover the change.
+Usually not. It refreshes affected pages whenever they can be determined safely. A broader refresh may be necessary for site-wide changes, configured rules or when the full impact of a change cannot be determined.
 
 = Which WordPress cache plugins are supported? =
 
-LiteSpeed Cache, WP Rocket, WP Fastest Cache, WP Optimize, Speed Optimizer, FlyingPress, SpeedyCache, Breeze and Cache Enabler.
+LiteSpeed Cache, WP Rocket, WP Fastest Cache, WP-Optimize, Speed Optimizer, FlyingPress, SpeedyCache, Breeze and Cache Enabler.
 
 [See cache adapter compatibility](https://wpcacheautopilot.com/docs/supported-integrations/#cache-adapters).
 
@@ -185,13 +167,11 @@ Yes, in Cache Autopilot PRO. WPML, Polylang and TranslatePress are supported, in
 
 = Does Cache Autopilot preload pages after purging them? =
 
-Yes. Purged pages are queued for paced background preload so visitors are less likely to encounter a cold cache.
+Yes. Eligible purged pages are queued for paced background preload so visitors are less likely to encounter a cold cache.
+
+Preload is based on the URLs in your configured sitemaps, with additional URL support for certain integrations.
 
 [See Cache Warmup](https://wpcacheautopilot.com/docs/cache-warmup/).
-
-= What happens if Cache Autopilot cannot determine every affected page? =
-
-Where precise targeting cannot be resolved safely, Cache Autopilot can fall back to a broader refresh rather than risk leaving affected pages stale.
 
 = Can developers extend Cache Autopilot for custom WordPress setups? =
 
@@ -211,6 +191,26 @@ Fluent Forms PRO standalone pages with pretty URLs are also supported, even outs
 
 [See form plugin compatibility](https://wpcacheautopilot.com/docs/supported-integrations/#form-plugins-compatibility).
 
+= Does Cache Autopilot need additional configuration? =
+
+Standard integrations such as Gutenberg, WooCommerce and supported form plugins include automatic content targeting.
+
+For custom post types, custom layouts and site-specific content relationships, you can configure additional target pages.
+
+Once configured, cache refreshes run automatically as content changes.
+
+= Does Cache Autopilot preload pages after I manually clear the cache? =
+
+Yes. Cache Autopilot can detect supported cache plugin purge actions and schedule background preload, including full cache purges and supported individual page purge actions.
+
+You can also trigger a full cache refresh directly from the WordPress admin bar.
+
+= Does Cache Autopilot work when the LiteSpeed Cache crawler is disabled? =
+
+Yes. Cache Autopilot preloads pages through its own paced background HTTP requests and does not require the LiteSpeed Cache crawler.
+
+LiteSpeed Cache remains responsible for storing and serving cached pages.
+
 == Documentation ==
 
 * [Supported integrations](https://wpcacheautopilot.com/docs/supported-integrations/)
@@ -221,23 +221,22 @@ Fluent Forms PRO standalone pages with pretty URLs are also supported, even outs
 
 == Screenshots ==
 
-1. Configure Post Types and refresh targets
-2. Define target pages and archive behavior
-3. Configure sitemap sources for Cache Warmup
-4. Prioritize important pages
-5. Inspect targeted and full warmup runs
-6. Automatic preload pacing based on server performance
+1. Choose which post types trigger a cache refresh
+2. Define affected pages and archive targets
+3. Select XML sitemaps for background preload
+4. Prioritize important pages for earlier preload
+5. Inspect targeted and full warmup results
+6. Automatic preload pacing based on server response times
 
 == Changelog ==
 
 *Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.*
 
-= 1.6.3 =
+= 1.6.4 =
 
-*Release Date 9th December 2026*
+*Release Date 18th December 2026*
 
-* Fix: Prevented unintended homepage warmups when updating post types with query-based singular permalinks.
-* Enhancement: Updated screenshots.
-* [PRO] Fix: WPML – Updating translated content now correctly refreshes the corresponding language version of configured target pages.
+* Enhancement: Cache Warmup admin bar actions now run without reloading the current page, preserving unsaved edits and providing inline status feedback.
+* Fix: Cache Warmup – Prevented redundant full warmup runs when multiple cache purges occur during preparation and can be covered by the same run.
 
 [View the full changelog](https://ekesto.github.io/cache-autopilot-site/docs/changelog/cache-autopilot/)

@@ -417,8 +417,35 @@ final class Runner
             'cleared_stale_buffer' => $clearedStaleBuffer,
         ]);
 
+        $plannedIntent = $state['coalesced_full'] ?? [];
         $plan = self::buildPreparationPlan($intentInputs, $checkpoint);
         $checkpoint();
+
+        $freshState = Queue::getAuthoritativeState();
+        $pendingIntent = $freshState['coalesced_full'] ?? [];
+        if (
+            Queue::isPreparingFullState($freshState)
+            && $freshState['run_id'] === $runId
+            && $freshState['intent_signature'] === $intentSignature
+            && ($pendingIntent['intent_signature'] ?? '') === $intentSignature
+            && ($pendingIntent['revision'] ?? 0) !== ($plannedIntent['revision'] ?? 0)
+            && empty($pendingIntent['replanned'])
+        ) {
+            $claimedState = $freshState;
+            $claimedState['coalesced_full']['replanned'] = true;
+            if (!Queue::renewRunLock($lockToken, self::PREPARATION_LEASE_SECONDS)) {
+                throw new PreparationLeaseLost();
+            }
+            if (Queue::setIfRunOwned($runId, $claimedState, $freshState)) {
+                $refreshedPlan = self::buildPreparationPlan($intentInputs, $checkpoint);
+                $checkpoint();
+                if ($refreshedPlan['complete_sitemap']) {
+                    $plan = $refreshedPlan;
+                    $plannedIntent = $claimedState['coalesced_full'];
+                }
+            }
+        }
+
         if ($plan['urls'] === []) {
             Debug::warn('PREPARE_ABORT', [
                 'run_id' => $runId,
@@ -435,22 +462,113 @@ final class Runner
             'source' => $plan['prepare_source'],
         ]);
 
-        $freshState = Queue::getAuthoritativeState();
-        if (
-            !Queue::isPreparingFullState($freshState)
-            || (string) ($freshState['run_id'] ?? '') !== $runId
-            || (string) ($freshState['intent_signature'] ?? '') !== $intentSignature
+        $manualExclusions = Repository::normalizeManualExclusions($intentInputs['manual_exclusions'] ?? []);
+        $expectedState = Queue::getAuthoritativeState();
+        while (
+            Queue::isPreparingFullState($expectedState)
+            && $expectedState['run_id'] === $runId
+            && $expectedState['intent_signature'] === $intentSignature
         ) {
-            Debug::warn('PREPARE_ABORT', [
-                'run_id' => $runId,
-                'reason' => 'queue_changed_before_commit',
-            ]);
+            $pendingIntent = $expectedState['coalesced_full'] ?? [];
+            $coversPendingIntent = $plan['complete_sitemap']
+                && ($pendingIntent['intent_signature'] ?? '') === $intentSignature
+                && ($pendingIntent['revision'] ?? 0) === ($plannedIntent['revision'] ?? 0);
+            $commit = self::materializeFullPlan($expectedState, $plan, $manualExclusions);
+            if ($coversPendingIntent) {
+                $commit['state']['coalesced_full']['covered'] = true;
+            }
 
-            return $freshState;
+            if (!Queue::renewRunLock($lockToken, self::PREPARATION_LEASE_SECONDS)) {
+                throw new PreparationLeaseLost();
+            }
+            if (Queue::setIfRunOwned($runId, $commit['state'], $expectedState)) {
+                break;
+            }
+
+            // Retry the queue write with the same plan. An intent that arrived
+            // after discovery remains eligible for replay.
+            $currentState = Queue::getAuthoritativeState();
+            if ($currentState === $expectedState) {
+                Debug::warn('PREPARE_ABORT', ['run_id' => $runId, 'reason' => 'queue_commit_failed']);
+                return [];
+            }
+            $expectedState = $currentState;
+            unset($commit);
         }
 
-        $pendingTargets = Queue::getPreparingPendingTargets($freshState);
-        $manualExclusions = Repository::normalizeManualExclusions($intentInputs['manual_exclusions'] ?? []);
+        if (!isset($commit)) {
+            Debug::warn('PREPARE_ABORT', ['run_id' => $runId, 'reason' => 'queue_changed_before_commit']);
+            return [];
+        }
+
+        Debug::log('PREPARE_COMMIT', [
+            'run_id' => $runId,
+            'url_count' => count($commit['state']['urls']),
+            'source' => $plan['prepare_source'],
+        ]);
+        Debug::log('prepare_phase_completed', [
+            'run_id' => $runId,
+            'url_count' => count($commit['state']['urls']),
+        ]);
+
+        Queue::drainPreparingBufferIntoRunningQueue(
+            $runId,
+            PHP_INT_MAX,
+            $commit['buffer_count'],
+            $manualExclusions
+        );
+        if (!Queue::isCurrentRun($runId)) {
+            return [];
+        }
+
+        $preparedState = Queue::get();
+        $materializedTotal = Queue::getTotalUrls($preparedState);
+
+        if ($plan['resolved_sitemap_urls'] !== []) {
+            Sitemap::primeSitemapUrlSetCache($plan['resolved_sitemap_urls']);
+        }
+
+        if ($plan['prepare_source'] === 'sitemaps' && $plan['resolved_sitemap_urls'] !== []) {
+            SitemapSnapshotService::recordRuntimeMetadata(
+                Repository::normalizeSitemapUrls($intentInputs['sitemaps'] ?? []),
+                $plan['resolved_sitemap_count']
+            );
+        }
+
+        $correlationMeta = $coversPendingIntent
+            ? ['coalesced_correlation_ids' => Queue::fullIntentCorrelationIds($pendingIntent['latest_meta'])]
+            : [];
+        Logger::transitionPreparingToRunning($runId, $materializedTotal, $correlationMeta + [
+            'source' => $plan['prepare_source'],
+            'prepare_source' => $plan['prepare_source'],
+            'capped' => false,
+            'max_urls_per_run' => max(
+                1,
+                Repository::getInt('advanced.max_urls_per_run', Settings::DEFAULT_MAX_URLS_PER_RUN)
+            ),
+            'prepare' => [
+                'plan_version' => sanitize_text_field((string) ($intentInputs['plan_version'] ?? '')),
+                'buffer_count' => $commit['buffer_count'],
+                'dropped_sitemap_urls' => 0,
+                'dropped_date_archive_urls' => 0,
+                'resolved_sitemap_count' => $plan['resolved_sitemap_count'],
+                'date_archive_count' => $commit['date_archive_count'],
+                'prepared_at' => gmdate('c'),
+            ],
+        ]);
+
+        return $preparedState;
+    }
+
+    /**
+     * Merge the immutable plan with the latest run-owned target metadata.
+     *
+     * @return array{state:array<string,mixed>,buffer_count:int,date_archive_count:int}
+     */
+    private static function materializeFullPlan(array $freshState, array $plan, array $manualExclusions): array
+    {
+        $runId = $freshState['run_id'];
+        $pendingTargets = Queue::getPreparingPendingTargets($freshState, true);
         $mergedPlan = self::mergePendingPriorityUrls(
             $pendingTargets['urls'],
             $plan['urls'],
@@ -514,72 +632,12 @@ final class Runner
             $freshState['pagination_set']
         );
         $freshState['last_activity'] = time();
-        if (!Queue::renewRunLock($lockToken, self::PREPARATION_LEASE_SECONDS)) {
-            throw new PreparationLeaseLost();
-        }
-        if (!Queue::setIfRunOwned($runId, $freshState)) {
-            Debug::warn('PREPARE_ABORT', [
-                'run_id' => $runId,
-                'reason' => 'queue_changed_during_commit',
-            ]);
 
-            return Queue::get();
-        }
-
-        Debug::log('PREPARE_COMMIT', [
-            'run_id' => $runId,
-            'url_count' => count($preparedUrls),
-            'source' => $plan['prepare_source'],
-        ]);
-        Debug::log('prepare_phase_completed', [
-            'run_id' => $runId,
-            'url_count' => count($preparedUrls),
-        ]);
-
-        Queue::drainPreparingBufferIntoRunningQueue(
-            $runId,
-            PHP_INT_MAX,
-            $mergedPlan['buffer_count'],
-            $manualExclusions
-        );
-        if (!Queue::isCurrentRun($runId)) {
-            return Queue::get();
-        }
-
-        $preparedState = Queue::get();
-        $materializedTotal = Queue::getTotalUrls($preparedState);
-
-        if ($plan['resolved_sitemap_urls'] !== []) {
-            Sitemap::primeSitemapUrlSetCache($plan['resolved_sitemap_urls']);
-        }
-
-        if ($plan['prepare_source'] === 'sitemaps' && $plan['resolved_sitemap_urls'] !== []) {
-            SitemapSnapshotService::recordRuntimeMetadata(
-                Repository::normalizeSitemapUrls($intentInputs['sitemaps'] ?? []),
-                $plan['resolved_sitemap_count']
-            );
-        }
-
-        Logger::transitionPreparingToRunning($runId, $materializedTotal, [
-            'source' => $plan['prepare_source'],
-            'prepare_source' => $plan['prepare_source'],
-            'capped' => false,
-            'max_urls_per_run' => max(
-                1,
-                Repository::getInt('advanced.max_urls_per_run', Settings::DEFAULT_MAX_URLS_PER_RUN)
-            ),
-            'prepare' => [
-                'plan_version' => sanitize_text_field((string) ($intentInputs['plan_version'] ?? '')),
-                'buffer_count' => $mergedPlan['buffer_count'],
-                'dropped_sitemap_urls' => 0,
-                'dropped_date_archive_urls' => 0,
-                'resolved_sitemap_count' => $plan['resolved_sitemap_count'],
-                'date_archive_count' => count($dateArchiveTrustedUrls),
-                'prepared_at' => gmdate('c'),
-            ],
-        ]);
-
-        return $preparedState;
+        return [
+            'state' => $freshState,
+            'buffer_count' => $mergedPlan['buffer_count'],
+            'date_archive_count' => count($dateArchiveTrustedUrls),
+        ];
     }
 
     /**
@@ -977,12 +1035,14 @@ final class Runner
             }
 
             if ($newCursor >= count($urls)) {
-                $coalesced = Queue::consumeCoalescedFullIntentIfRunOwned($runId);
-
+                $expectedState = $state;
+                $coalesced = $state['coalesced_full'] ?? [];
+                unset($state['coalesced_full']);
                 $state['status'] = 'finished';
                 $state['finished_at'] = gmdate('Y-m-d H:i:s');
 
-                if (!Queue::setIfRunOwned($runId, $state)) {
+                if (!Queue::setIfRunOwned($runId, $state, $runMode === 'full' ? $expectedState : null)) {
+                    self::scheduleNextRun();
                     return;
                 }
 
@@ -995,6 +1055,13 @@ final class Runner
                     'total' => count($urls),
                 ]);
 
+                $covered = !empty($coalesced['covered']) && (int) $state['failed'] === 0 && (int) $state['warmed'] > 0;
+                if ($covered) {
+                    // Recover attribution if the preparation worker stopped after the queue commit but before logging it.
+                    Logger::transitionPreparingToRunning($runId, count($urls), [
+                        'coalesced_correlation_ids' => Queue::fullIntentCorrelationIds($coalesced['latest_meta']),
+                    ]);
+                }
                 Logger::finishRun(
                     $runId,
                     'finished',
@@ -1004,9 +1071,11 @@ final class Runner
                     __('Warmup finished.', 'cache-autopilot')
                 );
 
-                Queue::clearIfRunOwned($runId);
+                if (!Queue::clearIfRunOwned($runId)) {
+                    return;
+                }
 
-                if (!empty($coalesced['has_intent'])) {
+                if (!empty($coalesced['has_intent']) && !$covered) {
                     $trigger = trim((string) ($coalesced['latest_trigger'] ?? ''));
                     if ($trigger === '') {
                         $trigger = 'cache_invalidation';
@@ -1211,6 +1280,7 @@ final class Runner
      *   prepare_source:string,
      *   resolved_sitemap_urls:array<int,string>,
      *   resolved_sitemap_count:int,
+     *   complete_sitemap:bool,
      *   date_archive_urls:array<int,string>,
      *   pagination_urls:array<int,string>,
      *   pagination_context:array<string,array{archive_url:string,page:int}>
@@ -1226,14 +1296,18 @@ final class Runner
         $paginationUrls = [];
         $paginationContext = [];
         $sitemapProvenance = [];
+        $completeSitemap = false;
 
         if ($sitemaps !== []) {
+            $discoveredUrls = Sitemap::resolveUrls($sitemaps, $sitemapProvenance, $checkpoint);
+            $resolutionError = Sitemap::lastResolutionErrorCode();
             $resolvedSitemapUrls = self::finalizePreparedUrls(
-                Sitemap::resolveUrls($sitemaps, $sitemapProvenance, $checkpoint),
+                $discoveredUrls,
                 $intentInputs,
                 $sitemapProvenance,
                 $checkpoint
             );
+            $completeSitemap = $resolvedSitemapUrls !== [] && $resolutionError === null;
         }
 
         if ($checkpoint !== null) {
@@ -1320,6 +1394,7 @@ final class Runner
             'prepare_source' => $prepareSource,
             'resolved_sitemap_urls' => $resolvedSitemapUrls,
             'resolved_sitemap_count' => count($resolvedSitemapUrls),
+            'complete_sitemap' => $completeSitemap,
             'date_archive_urls' => $dateArchiveUrls,
             'pagination_urls' => $paginationUrls,
             'pagination_context' => $paginationContext,
@@ -1568,33 +1643,26 @@ final class Runner
     private static function failPreparingRun(array $state, string $message): void
     {
         $runId = isset($state['run_id']) ? (string) $state['run_id'] : '';
-        if ($runId !== '' && !Queue::isCurrentRun($runId)) {
-            return;
-        }
-
-        $coalesced = $runId !== ''
-            ? Queue::consumeCoalescedFullIntentIfRunOwned($runId)
-            : [];
-
-        if ($runId !== '') {
-            Logger::finishRun(
-                $runId,
-                'failed',
-                Queue::getTotalUrls($state),
-                (int) ($state['warmed'] ?? 0),
-                (int) ($state['failed'] ?? 0),
-                $message
-            );
-        }
-
         if ($runId === '') {
             Queue::clear();
             return;
         }
 
-        if (!Queue::clearIfRunOwned($runId)) {
+        $freshState = Queue::getAuthoritativeState();
+        $total = Queue::getTotalUrls($freshState);
+        if (!Queue::isPreparingFullState($freshState) || !Queue::clearIfRunOwned($runId, $freshState)) {
             return;
         }
+
+        $coalesced = $freshState['coalesced_full'] ?? [];
+        Logger::finishRun(
+            $runId,
+            'failed',
+            $total,
+            (int) ($freshState['warmed'] ?? 0),
+            (int) ($freshState['failed'] ?? 0),
+            $message
+        );
 
         if (!empty($coalesced['has_intent'])) {
             $trigger = trim((string) ($coalesced['latest_trigger'] ?? ''));

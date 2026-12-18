@@ -103,7 +103,7 @@ final class Queue
     /**
      * Return the normalized empty coalesced-full-intent shape.
      *
-     * @return array{has_intent:bool,latest_trigger:string,latest_meta:array<string,mixed>,updated_at:int}
+     * @return array{has_intent:bool,latest_trigger:string,latest_meta:array<string,mixed>,updated_at:int,intent_signature:string,revision:int,replanned:bool,covered:bool}
      */
     private static function defaultCoalescedFullIntent(): array
     {
@@ -112,6 +112,10 @@ final class Queue
             'latest_trigger' => '',
             'latest_meta' => [],
             'updated_at' => 0,
+            'intent_signature' => '',
+            'revision' => 0,
+            'replanned' => false,
+            'covered' => false,
         ];
     }
 
@@ -413,9 +417,10 @@ final class Queue
      * Clear queue state only when the current queue still belongs to the expected run.
      *
      * @param string $runId Expected active run identifier.
+     * @param array<string,mixed>|null $expectedState Optional snapshot that must still match.
      * @return bool True when the queue was cleared for the expected run.
      */
-    public static function clearIfRunOwned(string $runId): bool
+    public static function clearIfRunOwned(string $runId, ?array $expectedState = null): bool
     {
         $runId = trim($runId);
         $currentState = self::getAuthoritativeState();
@@ -436,7 +441,7 @@ final class Queue
         $state = self::defaultState();
         $state['last_activity'] = $lastActivity;
 
-        if (!self::setIfRunOwned($runId, $state, $currentState)) {
+        if (!self::setIfRunOwned($runId, $state, $expectedState ?? $currentState)) {
             return false;
         }
 
@@ -468,6 +473,7 @@ final class Queue
         $state = self::get();
         $runId = trim((string) ($state['run_id'] ?? ''));
         $stateRemoved = 0;
+        $expectedState = $state;
         $stateChanged = false;
         $oldTotal = self::getTotalUrls($state);
         $activeQueueHadUrl = false;
@@ -521,7 +527,7 @@ final class Queue
             $state['last_activity'] = time();
 
             if ($runId !== '') {
-                self::setIfRunOwned($runId, $state);
+                self::setIfRunOwned($runId, $state, self::isPreparingFullState($expectedState) ? $expectedState : null);
             } else {
                 self::set($state);
             }
@@ -545,7 +551,7 @@ final class Queue
             $buffer['urls'] = $nextBufferUrls;
             self::setPreparingBuffer($buffer);
 
-            $currentState = self::get();
+            $currentState = self::getAuthoritativeState();
             $currentRunId = trim((string) ($currentState['run_id'] ?? ''));
             $bufferRunId = trim((string) ($buffer['run_id'] ?? ''));
             if (
@@ -558,9 +564,10 @@ final class Queue
                     $nextBufferUrls
                 ));
                 $previousTotal = self::getTotalUrls($currentState);
+                $expectedState = $currentState;
                 $currentState['total_urls'] = $totalUrls;
                 $currentState['last_activity'] = time();
-                if (self::setIfRunOwned($currentRunId, $currentState) && $totalUrls !== $previousTotal) {
+                if (self::setIfRunOwned($currentRunId, $currentState, $expectedState) && $totalUrls !== $previousTotal) {
                     Logger::updateTotalUrls($currentRunId, $totalUrls);
                 }
             }
@@ -785,9 +792,10 @@ final class Queue
      * Read the preparing URLs and their form ownership from the same buffer snapshot.
      *
      * @param array<string,mixed>|null $state Optional queue state snapshot.
+     * @param bool $authoritative Bypass the cached buffer during preparation commit.
      * @return array{urls:array<int,string>,fluent_forms_standalone_urls:array<string,int>}
      */
-    public static function getPreparingPendingTargets(?array $state = null): array
+    public static function getPreparingPendingTargets(?array $state = null, bool $authoritative = false): array
     {
         $state = is_array($state) ? self::normalizeState($state) : self::get();
         if (!self::isPreparingFullState($state)) {
@@ -800,7 +808,7 @@ final class Queue
         }
 
         $legacyUrls = self::normalizeUrlList($state['pending_priority_urls'] ?? []);
-        $buffer = self::getPreparingBuffer();
+        $buffer = self::getPreparingBuffer($authoritative);
         $bufferRunId = trim((string) ($buffer['run_id'] ?? ''));
 
         if ($bufferRunId !== '' && $bufferRunId !== $runId) {
@@ -956,11 +964,12 @@ final class Queue
             $buffer['urls'] = $pendingUrls;
             self::setPreparingBuffer($buffer);
 
-            $state['total_urls'] = count(self::mergePreparingPendingUrls(
-                self::normalizeUrlList($state['pending_priority_urls'] ?? []),
-                $pendingUrls
-            ));
-            self::set($state);
+            $freshState = self::getAuthoritativeState();
+            if (self::isPreparingFullState($freshState) && $freshState['run_id'] === $runId) {
+                $updatedState = $freshState;
+                $updatedState['total_urls'] = self::getTotalUrls($freshState);
+                self::setIfRunOwned($runId, $updatedState, $freshState);
+            }
         }
 
         return [
@@ -999,7 +1008,7 @@ final class Queue
             return;
         }
 
-        $buffer = self::getPreparingBuffer();
+        $buffer = self::getPreparingBuffer(true);
         $bufferRunId = trim((string) ($buffer['run_id'] ?? ''));
 
         if ($bufferRunId === '' || $bufferRunId !== $runId) {
@@ -1025,7 +1034,7 @@ final class Queue
             return;
         }
 
-        $state = self::get();
+        $state = self::getAuthoritativeState();
         if (
             !self::isRunningFullState($state)
             || (string) ($state['run_id'] ?? '') !== $runId
@@ -1063,6 +1072,7 @@ final class Queue
         if ($insertUrls !== []) {
             array_splice($currentUrls, $cursor, 0, $insertUrls);
 
+            $expectedState = $state;
             $state['urls'] = $currentUrls;
             if ($buffer['fluent_forms_standalone_urls'] !== []) {
                 $standaloneForms = array_intersect_key($buffer['fluent_forms_standalone_urls'], array_fill_keys($insertUrls, true));
@@ -1071,7 +1081,7 @@ final class Queue
             }
             $state['total_urls'] = count($currentUrls);
             $state['last_activity'] = time();
-            if (!self::setIfRunOwned($runId, $state)) {
+            if (!self::setIfRunOwned($runId, $state, $expectedState)) {
                 return;
             }
             Logger::updateTotalUrls($runId, count($currentUrls));
@@ -1118,31 +1128,36 @@ final class Queue
      * @param string $runId Active preparing full run identifier.
      * @param string $trigger Incoming trigger key.
      * @param array<string,mixed> $meta Trigger metadata.
+     * @param string $intentSignature Signature captured for the incoming intent.
+     * @param array<string,mixed>|null $state Authoritative snapshot used to route intake.
      * @return bool True when intent was coalesced for this run.
      */
-    public static function coalescePreparingFullIntent(string $runId, string $trigger, array $meta = []): bool
+    public static function coalescePreparingFullIntent(
+        string $runId,
+        string $trigger,
+        array $meta = [],
+        string $intentSignature = '',
+        ?array $state = null
+    ): bool
     {
         $runId = trim($runId);
-        if ($runId === '') {
+        $state ??= self::getAuthoritativeState();
+        if (!self::isPreparingFullState($state) || $state['run_id'] !== $runId) {
             return false;
         }
 
-        $state = self::get();
-        if (
-            !self::isPreparingFullState($state)
-            || (string) ($state['run_id'] ?? '') !== $runId
-        ) {
-            return false;
-        }
-
-        $coalesced = self::normalizeCoalescedFullIntent($state['coalesced_full'] ?? []);
-        $previousTrigger = isset($coalesced['latest_trigger']) ? (string) $coalesced['latest_trigger'] : '';
+        $expectedState = $state;
+        $coalesced = $state['coalesced_full'];
         if (!empty($coalesced['has_intent'])) {
             Debug::log('full_run_coalesced_overwrite', [
                 'run_id' => $runId,
-                'previous_trigger' => $previousTrigger,
+                'previous_trigger' => $coalesced['latest_trigger'],
                 'new_trigger' => $trigger,
             ]);
+            $meta['correlation_ids'] = array_values(array_unique(array_merge(
+                self::fullIntentCorrelationIds($coalesced['latest_meta']),
+                self::fullIntentCorrelationIds($meta)
+            )));
         }
 
         if (!empty($meta['coalesced_replay'])) {
@@ -1150,14 +1165,25 @@ final class Queue
             unset($meta['coalesced_replay']);
         }
 
+        // Any incompatible or legacy pending intent keeps the replay conservative.
+        $canSharePlan = $trigger === 'cache_invalidation'
+            && ($meta['resolution'] ?? '') === 'GLOBAL_INVALIDATION'
+            && $intentSignature !== ''
+            && $intentSignature === $state['intent_signature']
+            && (!$coalesced['has_intent'] || $coalesced['intent_signature'] === $intentSignature);
+
         $state['coalesced_full'] = [
             'has_intent' => true,
             'latest_trigger' => sanitize_text_field($trigger),
-            'latest_meta' => is_array($meta) ? $meta : [],
+            'latest_meta' => $meta,
             'updated_at' => time(),
+            'intent_signature' => $canSharePlan ? $intentSignature : '',
+            'revision' => $coalesced['revision'] + 1,
+            'replanned' => $coalesced['replanned'],
+            'covered' => false,
         ];
 
-        if (!self::setIfRunOwned($runId, $state)) {
+        if (!self::setIfRunOwned($runId, $state, $expectedState)) {
             return false;
         }
 
@@ -1168,6 +1194,17 @@ final class Queue
         ]);
 
         return true;
+    }
+
+    /** @return list<string> */
+    public static function fullIntentCorrelationIds(array $meta): array
+    {
+        $ids = (array) ($meta['correlation_ids'] ?? []);
+        $ids[] = $meta['correlation_id'] ?? '';
+        return array_values(array_unique(array_filter(
+            $ids,
+            static fn($id): bool => is_string($id) && $id !== ''
+        )));
     }
 
     /**
@@ -1184,7 +1221,7 @@ final class Queue
             return $empty;
         }
 
-        $state = self::get();
+        $state = self::getAuthoritativeState();
         if ((string) ($state['run_id'] ?? '') !== $runId) {
             return $empty;
         }
@@ -1194,8 +1231,9 @@ final class Queue
             return $empty;
         }
 
+        $expectedState = $state;
         $state['coalesced_full'] = $empty;
-        if (!self::setIfRunOwned($runId, $state)) {
+        if (!self::setIfRunOwned($runId, $state, $expectedState)) {
             return $empty;
         }
 
@@ -1258,7 +1296,7 @@ final class Queue
         $intentHashes = $intent['intent_hashes'];
 
         // 2) Load current state and recover stale runs first.
-        $state = self::get();
+        $state = self::getAuthoritativeState();
         self::recoverIfStale($state);
 
         // 3) Equivalent non-invalidation full intents reuse the active run instead of restarting it.
@@ -1329,25 +1367,38 @@ final class Queue
             }
         }
 
-        // 5) For active full runs:
-        //    - preparing => coalesce (no restart)
-        //    - running => restart (existing behavior)
+        // A worker that commits first changes how this intent must be routed.
+        while (self::isPreparingFullState($state)) {
+            if (self::coalescePreparingFullIntent($state['run_id'], $trigger, $meta, $intentSignature, $state)) {
+                Debug::log('full_run_coalesced', [
+                    'run_id' => $state['run_id'],
+                    'reason' => 'preparing_active',
+                    'incoming_trigger' => $trigger,
+                    'coalesced' => true,
+                ]);
+                Runner::scheduleSoon();
+                return;
+            }
+
+            $currentState = self::getAuthoritativeState();
+            if ($currentState === $state) {
+                Debug::error('Queue::enqueueFullIntent could not persist a preparing intent', ['run_id' => $state['run_id']]);
+                Runner::scheduleSoon();
+                return;
+            }
+            $state = $currentState;
+        }
+
+        // A materialized full run always restarts for a newly confirmed purge.
         if (self::hasActiveRun($state, 'full')) {
             $oldRunId = (string) $state['run_id'];
             $oldStatus = (string) ($state['status'] ?? '');
-
-            if ($oldStatus === 'preparing') {
-                $didCoalesce = self::coalescePreparingFullIntent($oldRunId, $trigger, $meta);
-
-                Debug::log('full_run_coalesced', [
-                    'run_id' => $oldRunId,
-                    'reason' => 'preparing_active',
-                    'incoming_trigger' => $trigger,
-                    'coalesced' => $didCoalesce,
-                ]);
-
-                Runner::scheduleSoon();
-                return;
+            $pending = $state['coalesced_full'];
+            if ($pending['has_intent']) {
+                $meta['correlation_ids'] = array_values(array_unique(array_merge(
+                    self::fullIntentCorrelationIds($pending['latest_meta']),
+                    self::fullIntentCorrelationIds($meta)
+                )));
             }
 
             $oldTotal = self::getTotalUrls($state);
@@ -1644,6 +1695,7 @@ final class Queue
 
         /** @var array{run_id:string,trigger:string,mode:string,total:int,meta:array<string,mixed>}|null $startRunPayload */
         $startRunPayload = null;
+        $preparingState = null;
 
         if (
             $runnerLocked
@@ -1675,6 +1727,7 @@ final class Queue
         }
 
         if (self::isPreparingFullState($state)) {
+            $preparingState = $state;
             $buffered = self::bufferPreparingBatch($state, $canonicalUrls, $standaloneForms);
             $state = $buffered['state'];
             $detailRows = $buffered['detail_rows'];
@@ -1822,7 +1875,16 @@ final class Queue
         }
 
         if ($didPersistState) {
-            self::set($state);
+            if ($preparingState === null) {
+                self::set($state);
+            } elseif (!self::setIfRunOwned($preparingState['run_id'], $state, $preparingState)) {
+                // Reapply the targets and their metadata against the winning queue state.
+                $currentState = self::getAuthoritativeState();
+                if ($currentState !== $preparingState && $currentState !== $state) {
+                    self::enqueueBatch($urls, $trigger, $meta, $trustedUrls, $paginationUrls, $paginationContext, $standaloneForms);
+                    return;
+                }
+            }
         }
 
         if ($startRunPayload !== null) {
@@ -1913,6 +1975,11 @@ final class Queue
             self::isPreparingFullState($state)
         ) {
             $buffered = self::bufferPreparingSingle($state, $url);
+            $freshState = self::getAuthoritativeState();
+            if (!self::isPreparingFullState($freshState) || $freshState['run_id'] !== $state['run_id']) {
+                self::enqueueSingle($url, $trigger, $meta);
+                return;
+            }
 
             if ($buffered['did_change']) {
                 Logger::updateTotalUrls((string) ($state['run_id'] ?? ''), $buffered['total_urls']);
@@ -3235,9 +3302,21 @@ final class Queue
      *
      * @return array{run_id:string,urls:array<int,string>,fluent_forms_standalone_urls:array<string,int>}
      */
-    private static function getPreparingBuffer(): array
+    private static function getPreparingBuffer(bool $authoritative = false): array
     {
-        $buffer = get_option(self::OPTION_PREPARING_BUFFER, []);
+        if ($authoritative) {
+            global $wpdb;
+
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A concurrent request may have buffered targets after the worker read this option.
+            $stored = $wpdb->get_var($wpdb->prepare(
+                "SELECT option_value FROM `{$wpdb->options}` WHERE option_name = %s LIMIT 1",
+                self::OPTION_PREPARING_BUFFER
+            ));
+            $buffer = is_string($stored) ? maybe_unserialize($stored) : [];
+        } else {
+            $buffer = get_option(self::OPTION_PREPARING_BUFFER, []);
+        }
+
         return self::normalizePreparingBuffer(is_array($buffer) ? $buffer : []);
     }
 
@@ -3367,7 +3446,7 @@ final class Queue
      * Normalize a raw coalesced-full payload.
      *
      * @param mixed $raw Raw payload value.
-     * @return array{has_intent:bool,latest_trigger:string,latest_meta:array<string,mixed>,updated_at:int}
+     * @return array{has_intent:bool,latest_trigger:string,latest_meta:array<string,mixed>,updated_at:int,intent_signature:string,revision:int,replanned:bool,covered:bool}
      */
     private static function normalizeCoalescedFullIntent($raw): array
     {
@@ -3377,6 +3456,10 @@ final class Queue
             'latest_trigger' => is_string($raw['latest_trigger'] ?? '') ? $raw['latest_trigger'] : '',
             'latest_meta' => is_array($raw['latest_meta'] ?? null) ? $raw['latest_meta'] : [],
             'updated_at' => (int) ($raw['updated_at'] ?? 0),
+            'intent_signature' => is_string($raw['intent_signature'] ?? null) ? $raw['intent_signature'] : '',
+            'revision' => max(0, (int) ($raw['revision'] ?? 0)),
+            'replanned' => !empty($raw['replanned']),
+            'covered' => ($raw['covered'] ?? false) === true,
         ];
     }
 

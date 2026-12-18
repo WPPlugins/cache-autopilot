@@ -76,9 +76,10 @@ final class Sitemap
     /**
      * Return the stable failure code for the last unsuccessful resolveUrls() call.
      *
+     * @internal
      * @return string|null Failure code, or null when no resolution error occurred.
      */
-    private static function lastResolutionErrorCode(): ?string
+    public static function lastResolutionErrorCode(): ?string
     {
         if (self::$fetchErrorCount === 0 && self::$parseErrorCount === 0) {
             return null;

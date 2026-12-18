@@ -3,7 +3,10 @@ declare(strict_types=1);
 
 namespace Ekesto\CacheInvalidator\Listeners;
 
+use Ekesto\CacheAutopilot\ManualRefreshResult;
 use Ekesto\CacheInvalidator\Core\GlobalInvalidationExecutor;
+use Ekesto\CacheInvalidator\Core\Lifecycle;
+use Ekesto\CacheInvalidator\Core\ManualRefreshLock;
 use Ekesto\CacheInvalidator\InvalidatorRuntime;
 use Ekesto\CacheInvalidator\Integrations\Caching\AdapterManager;
 use Ekesto\CacheInvalidator\Integrations\Multilingual\LanguageResolverFactory;
@@ -171,16 +174,30 @@ final class SystemInvalidationListener
      */
     public static function handleManualFullRefresh(array $context = []): void
     {
-        if (self::shouldSkipForMaintenance('manual_full_refresh')) {
-            return;
+        $result = self::executeManualFullRefresh($context);
+        ManualRefreshResult::report($context['correlation_id'] ?? null, $result);
+        Debug::log('eci_manual_full_refresh_result', ['result' => $result, 'correlation_id' => $context['correlation_id'] ?? '']);
+    }
+
+    /**
+     * Admit one manual refresh and interpret the canonical executor's result.
+     *
+     * @param array<string,mixed> $context Manual trigger context.
+     * @return string Result code for the requesting surface.
+     */
+    private static function executeManualFullRefresh(array $context): string
+    {
+        if (self::shouldSkipForMaintenance('manual_full_refresh')
+            || Lifecycle::isSensitiveRequest() || Lifecycle::isUpgradeInProgress()) {
+            return 'refresh_maintenance';
         }
 
         if (!InvalidatorRuntime::settingsRepository()->isInvalidationEnabled()) {
-            return;
+            return 'eci_disabled';
         }
 
-        if (self::isDuplicateEvent('manual_full_refresh')) {
-            return;
+        if (self::isDuplicateEvent('manual_full_refresh:' . get_current_blog_id())) {
+            return 'refresh_in_progress';
         }
 
         $triggerEvent = (string) ($context['trigger_event'] ?? '');
@@ -189,9 +206,25 @@ final class SystemInvalidationListener
             $triggerEvent = 'manual_full_refresh';
         }
 
-        self::executeGlobalLifecycleInvalidation('manual_full_refresh', array_merge($context, [
+        $lock = ManualRefreshLock::acquire();
+        if (!$lock instanceof ManualRefreshLock) {
+            return $lock;
+        }
+
+        $outcome = self::executeGlobalLifecycleInvalidation('manual_full_refresh', array_merge($context, [
             'trigger_event' => $triggerEvent,
-        ]));
+        ]), $lock);
+
+        return match ($outcome['outcome'] ?? '') {
+            '' => 'cache_adapter_unavailable',
+            'cache_adapter_disabled' => 'cache_adapter_disabled',
+            'manual_lock_lost' => 'refresh_guard_unavailable',
+            'full_purge_failed', 'litespeed_http_delivery_failed' => 'refresh_execution_failed',
+            'global_invalidated' => !$lock->isOwned()
+                ? 'refresh_outcome_unknown'
+                : (!empty($outcome['emitted_urls']) ? 'refresh_requested' : 'refresh_handoff_missing'),
+            default => 'refresh_outcome_unknown',
+        };
     }
 
     /**
@@ -304,13 +337,15 @@ final class SystemInvalidationListener
      *
      * @param string              $reason
      * @param array<string,mixed> $context
-     * @return void
+     * @param ManualRefreshLock|null $lock Manual request's admission guard, when applicable.
+     * @return array<string,mixed>|null Executor result or null if the adapter is unavailable.
      */
-    private static function executeGlobalLifecycleInvalidation(string $reason, array $context): void
+    private static function executeGlobalLifecycleInvalidation(string $reason, array $context, ?ManualRefreshLock $lock = null): ?array
     {
         $adapter = AdapterManager::getOperationalAdapter();
         if ($adapter === null) {
-            return;
+            return $lock !== null && AdapterManager::getActiveAdapterCacheEnabledStatus() === false
+                ? ['outcome' => 'cache_adapter_disabled'] : null;
         }
 
         $resolver = LanguageResolverFactory::create();
@@ -325,7 +360,11 @@ final class SystemInvalidationListener
             'target_mode' => 'full_flush',
         ];
 
-        GlobalInvalidationExecutor::executeGlobalInvalidation(
+        if ($lock !== null && !$lock->isOwned()) {
+            return ['outcome' => 'manual_lock_lost'];
+        }
+
+        return GlobalInvalidationExecutor::executeGlobalInvalidation(
             $adapter,
             $resolver,
             null,

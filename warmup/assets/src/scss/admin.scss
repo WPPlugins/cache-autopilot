@@ -3,6 +3,7 @@
 
 #wpadminbar {
     #wp-admin-bar-ekesto-cache-warmup {
+        --ecw-adminbar-badge-background: #000;
 
        /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *
 
@@ -38,7 +39,7 @@
                     right: -4px;
                     width: 12px;
                     height: 12px;
-                    background: #000;
+                    background-color: var(--ecw-adminbar-badge-background);
                     border-radius: 50%;
 
                     &::before,
@@ -94,8 +95,189 @@
         }
     }
 
-    #wp-admin-bar-ekesto-cache-warmup-run-full.ecw-adminbar-hidden {
+    #wp-admin-bar-ekesto-cache-warmup-run-full.ecw-adminbar-hidden:not([data-refresh-state]) {
         display: none;
     }
 
+    #wp-admin-bar-ekesto-cache-warmup {
+        --ecw-refresh-icon-size: 12px;
+
+        &.ecw-adminbar-refresh-enhanced > .ab-sub-wrapper {
+            inline-size: min(17.5rem, calc(100vw - 2rem));
+            inset-inline-start: var(--ecw-refresh-menu-offset, 0px);
+        }
+
+        &[data-refresh-dismissed] > .ab-sub-wrapper:focus-within {
+            display: block;
+        }
+
+        #wp-admin-bar-ekesto-cache-warmup-run-full > a {
+            min-block-size: 26px;
+            block-size: auto;
+            white-space: normal;
+        }
+
+        #wp-admin-bar-ekesto-cache-warmup-run-full > a:focus:not(:focus-visible),
+        #wp-admin-bar-ekesto-cache-warmup-toggle > a:focus:not(:focus-visible),
+        #wp-admin-bar-ekesto-cache-warmup-toggle > a[data-pointer-activated]:focus {
+            outline: none;
+        }
+
+        [hidden] {
+            display: none !important;
+        }
+
+        &[data-refresh-state] .ecw-adminbar-pause-indicator {
+            visibility: hidden;
+        }
+
+        .ecw-adminbar-refresh-badge {
+            position: absolute;
+            inset-block-start: 2px;
+            inset-inline-start: 20px;
+            padding: 1px;
+            border-radius: 50%;
+            background-color: var(--ecw-adminbar-badge-background);
+            pointer-events: none;
+        }
+
+        .ecw-adminbar-refresh-badge,
+        .ecw-adminbar-refresh-icon {
+            display: inline-grid;
+            flex: 0 0 auto;
+            place-items: center;
+            inline-size: var(--ecw-refresh-icon-size);
+            block-size: var(--ecw-refresh-icon-size);
+            color: inherit;
+
+            &::before {
+                content: "";
+                box-sizing: border-box;
+            }
+        }
+
+        &[data-refresh-state="requesting"] :is(.ecw-adminbar-refresh-badge, .ecw-adminbar-refresh-icon)::before {
+            inline-size: var(--ecw-refresh-icon-size);
+            block-size: var(--ecw-refresh-icon-size);
+            border: 1.5px solid currentColor;
+            border-inline-end-color: transparent;
+            border-radius: 50%;
+            animation: ecw-refresh-spin 750ms linear infinite;
+        }
+
+        &[data-refresh-state="requested"] :is(.ecw-adminbar-refresh-badge, .ecw-adminbar-refresh-icon)::before {
+            inline-size: 5px;
+            block-size: 9px;
+            border: solid currentColor;
+            border-width: 0 1.5px 1.5px 0;
+            transform: translateY(-1px) rotate(45deg);
+        }
+
+        &[data-refresh-state="requested"] .ecw-adminbar-refresh-badge::before {
+            inline-size: 4px;
+            block-size: 7px;
+        }
+
+        &[data-refresh-state="error"] :is(.ecw-adminbar-refresh-badge, .ecw-adminbar-refresh-icon)::before {
+            content: "!";
+            inline-size: var(--ecw-refresh-icon-size);
+            block-size: var(--ecw-refresh-icon-size);
+            border: 1px solid currentColor;
+            border-radius: 50%;
+            line-height: 10px;
+            font-size: 9px;
+            font-weight: 600;
+            text-align: center;
+        }
+
+        .ab-submenu .ecw-adminbar-refresh-notice {
+            block-size: auto;
+            min-block-size: 26px;
+            padding-inline: 10px;
+            white-space: normal;
+
+            &:focus-visible {
+                outline: 1px solid currentColor;
+                outline-offset: -2px;
+            }
+
+            [data-refresh-description] {
+                margin: 0;
+                line-height: 1.3;
+                font-style: italic;
+                overflow-wrap: anywhere;
+            }
+        }
+
+        .ab-submenu [data-refresh-state="error"] .ecw-adminbar-refresh-notice {
+            padding-block: 4px 6px;
+
+            .ecw-adminbar-refresh-heading {
+                min-block-size: 23px;
+            }
+        }
+
+        .ab-submenu .ecw-adminbar-toggle-notice {
+            margin: 0;
+            padding-inline: 10px;
+            block-size: auto;
+            white-space: normal;
+        }
+
+        .ecw-adminbar-refresh-heading,
+        .ecw-adminbar-refresh-actions {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .ecw-adminbar-refresh-heading {
+            justify-content: space-between;
+            min-block-size: 26px;
+
+            [data-refresh-heading] {
+                font-weight: 500;
+                line-height: 1.35;
+                overflow-wrap: anywhere;
+            }
+        }
+
+        .ecw-adminbar-refresh-actions {
+            flex-wrap: wrap;
+
+            :is(a, button) {
+                block-size: auto;
+                padding: 0;
+                border: 0;
+                background: transparent;
+                color: inherit;
+                font: inherit;
+                line-height: 24px;
+                text-decoration: underline;
+                cursor: pointer;
+
+                &:is(:hover, :focus) {
+                    color: inherit;
+                }
+            }
+
+            [data-refresh-dismiss] {
+                margin-inline-start: auto;
+                min-inline-size: 24px;
+                text-align: end;
+                text-decoration: none;
+                font-size: 16px;
+            }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            &[data-refresh-state="requesting"] :is(.ecw-adminbar-refresh-badge, .ecw-adminbar-refresh-icon)::before {
+                animation: none;
+            }
+        }
+    }
+}
+
+@keyframes ecw-refresh-spin {
+    to { transform: rotate(1turn); }
 }
