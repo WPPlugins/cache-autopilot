@@ -40,9 +40,10 @@ final class TargetedBrotliTransport
      * @param string $url URL to warm.
      * @param int $timeoutSeconds Timeout in seconds.
      * @param string $userAgentSuffix User agent marker suffix (for example ECW).
+     * @param bool $followRedirects Whether the transport may follow redirects.
      * @return array<string,mixed> Structured warm result.
      */
-    public static function warm(string $url, int $timeoutSeconds, string $userAgentSuffix): array
+    public static function warm(string $url, int $timeoutSeconds, string $userAgentSuffix, bool $followRedirects = true): array
     {
         $result = self::defaultResult();
         $support = self::supportStatus();
@@ -86,7 +87,7 @@ final class TargetedBrotliTransport
         try {
             $response = wp_safe_remote_get(
                 $url,
-                self::requestArgs(max(1, $timeoutSeconds), $userAgentSuffix)
+                self::requestArgs(max(1, $timeoutSeconds), $userAgentSuffix, $followRedirects)
             );
         } catch (\Throwable $error) {
             $result['error'] = 'wordpress_http_exception:' . $error->getMessage();
@@ -158,9 +159,10 @@ final class TargetedBrotliTransport
      *
      * @param int $timeoutSeconds Timeout in seconds.
      * @param string $userAgentSuffix User agent marker suffix.
+     * @param bool $followRedirects Whether the transport may follow redirects.
      * @return array<string,mixed> Request arguments.
      */
-    private static function requestArgs(int $timeoutSeconds, string $userAgentSuffix): array
+    private static function requestArgs(int $timeoutSeconds, string $userAgentSuffix, bool $followRedirects = true): array
     {
         $suffix = trim($userAgentSuffix);
         $userAgent = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15';
@@ -170,7 +172,7 @@ final class TargetedBrotliTransport
 
         return [
             'timeout' => $timeoutSeconds,
-            'redirection' => self::MAX_REDIRECTS,
+            'redirection' => $followRedirects ? self::MAX_REDIRECTS : 0,
             'httpversion' => '1.1',
             'sslverify' => true,
             'decompress' => false,

@@ -41,6 +41,56 @@ final class Repository
     }
 
     /**
+     * Read supplemental URL strings for the full warmup intent snapshot.
+     *
+     * @return list<string> Configured URLs in entered order.
+     */
+    public static function getAdditionalUrls(): array
+    {
+        return array_values(self::parseAdditionalUrlLines(self::get('general.additional_urls')));
+    }
+
+    /**
+     * Split additional URL text while retaining original line numbers for validation.
+     *
+     * @param mixed $value Raw textarea value.
+     * @return array<int,string> Non-empty URL lines keyed by one-based line number.
+     */
+    public static function parseAdditionalUrlLines($value): array
+    {
+        if (!is_string($value) || $value === '') {
+            return [];
+        }
+
+        $urls = [];
+        foreach (preg_split('/\r\n|\r|\n/', $value) ?: [] as $index => $line) {
+            $line = trim($line, " \t");
+            if ($line !== '') {
+                $urls[$index + 1] = $line;
+            }
+        }
+
+        return $urls;
+    }
+
+    /**
+     * Store URL lines without rewriting path characters or percent escapes.
+     *
+     * @param mixed $value Raw textarea value.
+     * @return string Sanitized textarea contents.
+     */
+    private static function sanitizeAdditionalUrlText($value): string
+    {
+        $urls = array_filter(
+            self::parseAdditionalUrlLines($value),
+            static fn(string $url): bool => wp_check_invalid_utf8($url) === $url
+                && !preg_match('/[<>\x00-\x1f\x7f]/', $url)
+        );
+
+        return implode("\n", $urls);
+    }
+
+    /**
      * Parse and canonicalize manually excluded URLs from settings.
      *
      * @return array<int,string> Canonicalized manual exclusion URLs.
@@ -199,6 +249,7 @@ final class Repository
                     'enabled' => ['type' => 'boolean', 'default' => Settings::DEFAULT_ENABLED],
                     'sitemaps' => ['type' => 'textarea', 'default' => Settings::DEFAULT_SITEMAPS],
                     'manual_urls' => ['type' => 'textarea', 'default' => ''],
+                    'additional_urls' => ['type' => 'url_list', 'default' => ''],
                 ],
             ],
             'advanced' => [
@@ -343,6 +394,7 @@ final class Repository
                         'enabled' => ['type' => 'boolean', 'default' => Settings::DEFAULT_ENABLED],
                         'sitemaps' => ['type' => 'string', 'default' => Settings::DEFAULT_SITEMAPS],
                         'manual_urls' => ['type' => 'string', 'default' => ''],
+                        'additional_urls' => ['type' => 'string', 'default' => ''],
                     ],
                 ],
                 'advanced' => [
@@ -419,7 +471,7 @@ final class Repository
         $groups = array_fill_keys(['general', 'advanced', 'logging', 'priorities'], true);
         $settings = array_intersect_key(self::sanitizeOption(array_intersect_key(self::all(), $groups)), $groups);
 
-        foreach (['sitemaps', 'manual_urls'] as $field) {
+        foreach (['sitemaps', 'manual_urls', 'additional_urls'] as $field) {
             $urls = preg_split('/\R/', $settings['general'][$field]) ?: [];
             $redacted = [];
             foreach ($urls as $url) {
@@ -629,6 +681,14 @@ final class Repository
                         continue;
                     }
 
+                    if ($type === 'url_list') {
+                        $value = array_key_exists($fieldKey, $groupIn)
+                            ? $groupIn[$fieldKey]
+                            : self::get($groupKey . '.' . $fieldKey);
+                        $out[$groupKey][$fieldKey] = self::sanitizeAdditionalUrlText($value);
+                        continue;
+                    }
+
                     if ($type === 'text') {
                         $val = isset($groupIn[$fieldKey]) ? (string) $groupIn[$fieldKey] : '';
                         $val = sanitize_text_field($val);
@@ -704,6 +764,13 @@ final class Repository
             if ($type === 'textarea') {
                 $val = isset($groupIn[$fieldKey]) ? (string) $groupIn[$fieldKey] : '';
                 $out[$activeGroup][$fieldKey] = trim(wp_kses_post($val));
+                continue;
+            }
+
+            if ($type === 'url_list') {
+                if (array_key_exists($fieldKey, $groupIn)) {
+                    $out[$activeGroup][$fieldKey] = self::sanitizeAdditionalUrlText($groupIn[$fieldKey]);
+                }
                 continue;
             }
 

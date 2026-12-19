@@ -74,6 +74,38 @@ final class FluentFormsState
     }
 
     /**
+     * Discover published forms with explicitly enabled standalone routes.
+     *
+     * @param callable():void|null $checkpoint Preparation lease checkpoint.
+     * @return iterable<int,array<string,mixed>> Live route state keyed by form ID.
+     */
+    public static function standaloneRoutes(?callable $checkpoint): iterable
+    {
+        if (!class_exists(FormPrettyUrlService::class) || !class_exists(Form::class)
+            || !class_exists(FormMeta::class) || !get_option('_fluentform_has_pretty_urls')) {
+            return;
+        }
+
+        $ids = [];
+        foreach (FormMeta::where('meta_key', '_pretty_url_enabled')->where('value', 'yes')->get(['form_id']) as $row) {
+            $ids[(int) $row->form_id] = true;
+        }
+        foreach (array_chunk(array_keys($ids), 200) as $batch) {
+            if ($checkpoint !== null) {
+                $checkpoint();
+            }
+            $forms = Form::where('status', 'published')->whereIn('id', $batch)->orderBy('id')->get(['id']);
+            foreach ($forms as $form) {
+                if ($checkpoint !== null) {
+                    $checkpoint();
+                }
+                $id = (int) $form->id;
+                yield $id => self::routeState($id, 'published', self::readMeta($id, self::ROUTE_META_KEYS));
+            }
+        }
+    }
+
+    /**
      * Read only the metadata required by the caller directly from Fluent Forms storage.
      *
      * @param int $id Fluent Forms row ID.

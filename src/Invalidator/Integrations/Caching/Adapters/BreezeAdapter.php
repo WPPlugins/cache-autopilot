@@ -161,13 +161,18 @@ final class BreezeAdapter implements CacheAdapterInterface, UrlPurgeCapableAdapt
         }
 
         // phpcs:disable WordPress.Security.NonceVerification.Recommended -- WordPress verified the nonce before firing this hook.
-        $getNonce = $_GET['_wpnonce'] ?? null;
-        if (!is_string($getNonce) || $getNonce !== ($_REQUEST['_wpnonce'] ?? null)) {
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Compare the exact GET nonce with the nonce WordPress verified from REQUEST.
+        $getNonce = isset($_GET['_wpnonce']) && is_string($_GET['_wpnonce']) ? wp_unslash($_GET['_wpnonce']) : null;
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Normalizing the verified nonce could conceal a GET and REQUEST mismatch.
+        $requestNonce = isset($_REQUEST['_wpnonce']) && is_string($_REQUEST['_wpnonce']) ? wp_unslash($_REQUEST['_wpnonce']) : null;
+        if ($getNonce === null || $getNonce !== $requestNonce) {
             return;
         }
 
         if ($isToolbar) {
-            if ($this->toolbarPurge === null && ($_GET['breeze_purge'] ?? null) === '1' && AccessControl::userCanManage()) {
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- The toolbar flag is recognized only as the exact string '1'.
+            $flag = isset($_GET['breeze_purge']) && is_string($_GET['breeze_purge']) ? wp_unslash($_GET['breeze_purge']) : '';
+            if ($this->toolbarPurge === null && $flag === '1' && AccessControl::userCanManage()) {
                 $siteId = get_current_blog_id();
                 $network = is_network_admin();
                 $this->toolbarPurge = [
@@ -179,9 +184,8 @@ final class BreezeAdapter implements CacheAdapterInterface, UrlPurgeCapableAdapt
             return;
         }
 
-        $post = $_GET['post'] ?? null;
-        if (is_string($post) && $action === 'clear-cache-post_' . absint($post)
-            && (int) $post > 0) {
+        $postId = isset($_GET['post']) && is_string($_GET['post']) ? intval(wp_unslash($_GET['post'])) : 0;
+        if ($postId > 0 && $action === 'clear-cache-post_' . $postId) {
             $this->handleManualPostIntent();
         }
         // phpcs:enable WordPress.Security.NonceVerification.Recommended
@@ -198,14 +202,14 @@ final class BreezeAdapter implements CacheAdapterInterface, UrlPurgeCapableAdapt
         }
 
         // phpcs:disable WordPress.Security.NonceVerification.Recommended -- Validate capability and nonce before capturing the target.
-        $post = $_GET['post'] ?? null;
-        $postId = is_string($post) ? absint($post) : 0;
+        $postId = isset($_GET['post']) && is_string($_GET['post']) ? absint(wp_unslash($_GET['post'])) : 0;
         if ($postId === 0 || !current_user_can('edit_post', $postId)) {
             return;
         }
 
-        $nonce = $_GET['_wpnonce'] ?? null;
-        if (!is_string($nonce) || !wp_verify_nonce(sanitize_text_field(wp_unslash($nonce)), 'clear-cache-post_' . $postId)) {
+        $nonce = isset($_GET['_wpnonce']) && is_string($_GET['_wpnonce'])
+            ? sanitize_text_field(wp_unslash($_GET['_wpnonce'])) : '';
+        if ($nonce === '' || !wp_verify_nonce($nonce, 'clear-cache-post_' . $postId)) {
             return;
         }
         // phpcs:enable WordPress.Security.NonceVerification.Recommended

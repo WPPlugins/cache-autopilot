@@ -4,7 +4,7 @@ Tags: cache, cache purge, preload, cache clearing, performance
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.6.4
+Stable tag: 1.7.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -223,7 +223,7 @@ LiteSpeed Cache remains responsible for storing and serving cached pages.
 
 1. Choose which post types trigger a cache refresh
 2. Define affected pages and archive targets
-3. Select XML sitemaps for background preload
+3. Cache Warmup settings — configure XML sitemaps, include additional URLs and exclude pages from warmup.
 4. Prioritize important pages for earlier preload
 5. Inspect targeted and full warmup results
 6. Automatic preload pacing based on server response times
@@ -232,11 +232,14 @@ LiteSpeed Cache remains responsible for storing and serving cached pages.
 
 *Note: Free and PRO packages share the same version number. Some releases may only affect PRO features, but version alignment keeps package compatibility, support, and upgrade paths consistent.*
 
-= 1.6.4 =
+= 1.7.0 =
 
-*Release Date 18th December 2026*
+*Release Date 19th December 2026*
 
-* Enhancement: Cache Warmup admin bar actions now run without reloading the current page, preserving unsaved edits and providing inline status feedback.
-* Fix: Cache Warmup – Prevented redundant full warmup runs when multiple cache purges occur during preparation and can be covered by the same run.
+* New: Additional Warmup URLs — Include pages outside your XML sitemaps in full cache warmups.
+* New: Developer filter [`ekesto_cw_full_warmup_additional_urls`](https://wpcacheautopilot.com/docs/developer-reference/#filter-ekesto_cw_full_warmup_additional_urls) for dynamically adding URLs to full warmups.
+* Enhancement: Fluent Forms — Eligible standalone form pages are now automatically included in full cache warmups, even when absent from your XML sitemaps.
+* Enhancement: Additional URLs and URL Exclusions are now grouped together under Warmup URLs.
+* Enhancement: WordPress.org Plugin Check compatibility, resolving all reported errors and warnings.
 
 [View the full changelog](https://ekesto.github.io/cache-autopilot-site/docs/changelog/cache-autopilot/)

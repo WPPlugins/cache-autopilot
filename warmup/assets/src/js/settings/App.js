@@ -82,6 +82,7 @@ export default function App() {
     const [sitemapApiWarning, setSitemapApiWarning] = useState(null);
     const [sitemapApiHasSitemap, setSitemapApiHasSitemap] = useState(null);
     const [sitemapStatus, setSitemapStatus] = useState(null);
+    const [additionalUrlErrors, setAdditionalUrlErrors] = useState([]);
     const sitemapStatusRequestRef = useRef(null);
     const savedSitemapRefreshRequestRef = useRef(null);
     const [sitemapRefreshTrigger, setSitemapRefreshTrigger] = useState(0);
@@ -648,6 +649,7 @@ export default function App() {
         if (toolbar) {
             toolbar.dataset.settingsSaving = "true";
         }
+        setAdditionalUrlErrors([]);
         setIsSaving(true);
 
         try {
@@ -707,6 +709,16 @@ export default function App() {
                 });
             }
         } catch (err) {
+            if (err?.code === "invalid_additional_warmup_urls") {
+                const messages = Array.isArray(err.data?.line_errors) ? err.data.line_errors : [];
+                setAdditionalUrlErrors(messages);
+                createErrorNotice(messages[0] || err.message, {
+                    type: "snackbar",
+                    icon: <Icon icon={error} />,
+                });
+                return;
+            }
+
             console.error(err);
             createErrorNotice(__("Failed to save settings.", "cache-autopilot"), {
                 type: "snackbar",
@@ -902,6 +914,8 @@ export default function App() {
                     options={options}
                     setOptions={setOptions}
                     savedSitemapUrls={savedSitemapUrls}
+                    additionalUrlErrors={additionalUrlErrors}
+                    onEditAdditionalUrls={() => setAdditionalUrlErrors([])}
                     onRunFullWarmup={handleRunFullWarmup}
                     runFullBusy={runFullBusy}
                     runFullDisabled={runFullDisabled}

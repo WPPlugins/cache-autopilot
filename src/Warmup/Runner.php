@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Ekesto\CacheWarmup;
 
+use Ekesto\CacheWarmup\AdditionalWarmupUrls;
 use Ekesto\CacheWarmup\Debug;
 use Ekesto\CacheWarmup\ImmediateKick;
 use Ekesto\CacheWarmup\Integrations\InvalidatorAdapterGate;
@@ -10,6 +11,7 @@ use Ekesto\CacheWarmup\Integrations\InvalidatorArchivePaginationBridge;
 use Ekesto\CacheWarmup\Integrations\InvalidatorDateArchiveBridge;
 use Ekesto\CacheInvalidator\Integrations\Caching\LiteSpeedNativeFullPurge;
 use Ekesto\CacheInvalidator\Integrations\Forms\FluentFormsStandalone;
+use Ekesto\CacheInvalidator\Integrations\Forms\FluentFormsFullWarmup;
 use Ekesto\CacheWarmup\Settings\Repository;
 use Ekesto\CacheWarmup\Settings\SitemapSnapshotService;
 use Ekesto\CacheWarmup\Warmup\TargetedBrotliTransport;
@@ -439,7 +441,7 @@ final class Runner
             if (Queue::setIfRunOwned($runId, $claimedState, $freshState)) {
                 $refreshedPlan = self::buildPreparationPlan($intentInputs, $checkpoint);
                 $checkpoint();
-                if ($refreshedPlan['complete_sitemap']) {
+                if ($refreshedPlan['complete_sitemap'] && $refreshedPlan['complete_additional_urls']) {
                     $plan = $refreshedPlan;
                     $plannedIntent = $claimedState['coalesced_full'];
                 }
@@ -471,6 +473,7 @@ final class Runner
         ) {
             $pendingIntent = $expectedState['coalesced_full'] ?? [];
             $coversPendingIntent = $plan['complete_sitemap']
+                && $plan['complete_additional_urls']
                 && ($pendingIntent['intent_signature'] ?? '') === $intentSignature
                 && ($pendingIntent['revision'] ?? 0) === ($plannedIntent['revision'] ?? 0);
             $commit = self::materializeFullPlan($expectedState, $plan, $manualExclusions);
@@ -554,7 +557,9 @@ final class Runner
                 'resolved_sitemap_count' => $plan['resolved_sitemap_count'],
                 'date_archive_count' => $commit['date_archive_count'],
                 'prepared_at' => gmdate('c'),
-            ],
+            ] + (empty($preparedState['additional_url_set']) ? [] : [
+                'additional_url_count' => count($preparedState['additional_url_set']),
+            ]) + $plan['additional_url_exclusions'],
         ]);
 
         return $preparedState;
@@ -614,7 +619,11 @@ final class Runner
         $freshState['prepare_source'] = $plan['prepare_source'];
         $preparedUrlSet = array_fill_keys($preparedUrls, true);
         $freshState['fluent_forms_standalone_urls'] = array_intersect_key(
-            array_replace($freshState['fluent_forms_standalone_urls'] ?? [], $pendingTargets['fluent_forms_standalone_urls']),
+            array_replace(
+                $plan['additional_form_owners'],
+                $freshState['fluent_forms_standalone_urls'] ?? [],
+                $pendingTargets['fluent_forms_standalone_urls']
+            ),
             $preparedUrlSet
         );
         $freshState['trusted_set'] = $existingTrustedSet + $dateArchiveTrustedUrls;
@@ -626,6 +635,12 @@ final class Runner
             array_diff_key($existingPaginationSet + $paginationSet, $pendingNormalSet),
             $preparedUrlSet
         );
+        if ($plan['additional_url_set'] !== []) {
+            $freshState['additional_url_set'] = array_diff_key(
+                array_intersect_key($plan['additional_url_set'], $preparedUrlSet),
+                $freshState['pagination_set']
+            );
+        }
         unset($preparedUrlSet);
         $freshState['pagination_context'] = array_intersect_key(
             $existingPaginationContext + $plan['pagination_context'],
@@ -664,6 +679,7 @@ final class Runner
         $runId = isset($state['run_id']) ? (string) $state['run_id'] : '';
         $runMode = isset($state['mode']) ? (string) $state['mode'] : '';
         $trustedSet = isset($state['trusted_set']) && is_array($state['trusted_set']) ? $state['trusted_set'] : [];
+        $additionalUrlSet = $runMode === 'full' ? ($state['additional_url_set'] ?? []) : [];
         $paginationSet = isset($state['pagination_set']) && is_array($state['pagination_set']) ? $state['pagination_set'] : [];
         $paginationContext = isset($state['pagination_context']) && is_array($state['pagination_context'])
             ? $state['pagination_context']
@@ -798,11 +814,13 @@ final class Runner
             $url = (string) $urls[$idx];
             $warmedAt = self::wpLocalNow();
 
-            $isTrusted = isset($trustedSet[$url]);
+            $isAdditional = isset($additionalUrlSet[$url]);
+            $isTrusted = isset($trustedSet[$url]) || $isAdditional;
             $membershipResult = Sitemap::inspectCachedMembership($url);
             $membership = $membershipResult['membership'] ?? null;
             $membershipLabel = is_bool($membership) ? ($membership ? 'true' : 'false') : 'null';
-            if (isset($wooCommerceExclusions[$membershipResult['canonical_url'] ?? ''])) {
+            if (isset($wooCommerceExclusions[$membershipResult['canonical_url'] ?? ''])
+                || ($isAdditional && self::isWooCommerceEndpoint($url, $wooCommerceExclusions))) {
                 // With no HTTP attempt, omit ms so this row does not enter transport telemetry.
                 $result = [
                     'url' => $url,
@@ -810,7 +828,7 @@ final class Runner
                 ];
                 $skipped++;
             } elseif (isset($state['fluent_forms_standalone_urls'][$url])
-                && !FluentFormsStandalone::isWarmable($url, $state['fluent_forms_standalone_urls'][$url])) {
+                && !FluentFormsStandalone::isWarmable($url, $state['fluent_forms_standalone_urls'][$url], $isAdditional)) {
                 $result = [
                     'url' => $url,
                     'result' => 'skipped_unavailable_form',
@@ -850,7 +868,9 @@ final class Runner
                         'set_size' => (int) ($membershipResult['set_size'] ?? 0),
                     ]);
                 }
-                $result = self::warmUrl($url, $timeout, $userAgent, $runMode, $brotliSupport);
+                $result = $isAdditional && !AdditionalWarmupUrls::isCurrentSiteFrontendUrl($url)
+                    ? ['url' => $url, 'ok' => false, 'code' => 0, 'error' => 'url_rejected']
+                    : self::warmUrl($url, $timeout, $userAgent, $runMode, $brotliSupport, !$isAdditional);
                 if (isset($paginationSet[$url]) && (int) ($result['code'] ?? 0) === 404) {
                     $result['result'] = 'pagination_not_found';
                 }
@@ -1283,7 +1303,11 @@ final class Runner
      *   complete_sitemap:bool,
      *   date_archive_urls:array<int,string>,
      *   pagination_urls:array<int,string>,
-     *   pagination_context:array<string,array{archive_url:string,page:int}>
+     *   pagination_context:array<string,array{archive_url:string,page:int}>,
+     *   additional_url_set:array<string,true>,
+     *   additional_form_owners:array<string,int>,
+     *   additional_url_exclusions:array<string,mixed>,
+     *   complete_additional_urls:bool
      * }
      */
     private static function buildPreparationPlan(array $intentInputs, ?callable $checkpoint = null): array
@@ -1386,11 +1410,29 @@ final class Runner
                 is_array($paginationTargets['context'] ?? null) ? $paginationTargets['context'] : [],
                 $paginationUrls
             );
-            $preparedUrls = array_merge($preparedUrls, $paginationUrls);
+        }
+
+        $additional = self::resolveAdditionalFullWarmupUrls(
+            $resolvedSitemapUrls,
+            $dateArchiveUrls,
+            $paginationUrls,
+            $intentInputs,
+            $checkpoint
+        );
+        if ($additional['url_set'] !== []) {
+            $newUrls = array_diff_key($additional['url_set'], array_fill_keys($preparedUrls, true));
+            if ($newUrls !== []) {
+                $preparedUrls = self::finalizePreparedUrls(
+                    array_merge($preparedUrls, array_keys($newUrls)),
+                    $intentInputs,
+                    $sitemapProvenance,
+                    $checkpoint
+                );
+            }
         }
 
         return [
-            'urls' => $preparedUrls,
+            'urls' => $paginationUrls === [] ? $preparedUrls : array_merge($preparedUrls, $paginationUrls),
             'prepare_source' => $prepareSource,
             'resolved_sitemap_urls' => $resolvedSitemapUrls,
             'resolved_sitemap_count' => count($resolvedSitemapUrls),
@@ -1398,7 +1440,163 @@ final class Runner
             'date_archive_urls' => $dateArchiveUrls,
             'pagination_urls' => $paginationUrls,
             'pagination_context' => $paginationContext,
+            'additional_url_set' => $additional['url_set'],
+            'additional_form_owners' => $additional['form_owners'],
+            'additional_url_exclusions' => $additional['exclusions'],
+            'complete_additional_urls' => $additional['complete'],
         ];
+    }
+
+    /**
+     * Collect supplemental candidates without changing the sitemap or generated archive inventory.
+     *
+     * @param string[] $sitemapUrls Prepared sitemap URLs.
+     * @param string[] $dateArchiveUrls Prepared date archives.
+     * @param string[] $paginationUrls Prepared generated archive pagination.
+     * @param array<string,mixed> $intentInputs Captured full-run settings.
+     * @param callable():void|null $checkpoint Preparation lease renewal callback.
+     * @return array{url_set:array<string,true>,form_owners:array<string,int>,complete:bool,exclusions:array<string,mixed>}
+     */
+    private static function resolveAdditionalFullWarmupUrls(
+        array $sitemapUrls,
+        array $dateArchiveUrls,
+        array $paginationUrls,
+        array $intentInputs,
+        ?callable $checkpoint
+    ): array {
+        $configuredUrls = $intentInputs['additional_urls'] ?? [];
+        $configuredUrls = is_array($configuredUrls) ? array_values(array_filter($configuredUrls, 'is_string')) : [];
+        $complete = true;
+        $formOwners = [];
+
+        try {
+            /**
+             * Filters the supplemental frontend URL candidates for a background full warmup plan.
+             *
+             * Callbacks should be read-only and safe to repeat if preparation is retried.
+             * Supply query-free absolute URLs or slash-prefixed paths relative to the current home.
+             *
+             * @param string[] $urls Configured URL candidates captured for the full warmup.
+             */
+            $candidates = FluentFormsFullWarmup::apply(
+                'ekesto_cw_full_warmup_additional_urls',
+                $configuredUrls,
+                $formOwners,
+                $checkpoint
+            );
+            if (!is_array($candidates)) {
+                Debug::warn('Full warmup additional URL filter must return an array');
+                $candidates = $configuredUrls;
+                $complete = false;
+            }
+        } catch (PreparationLeaseLost $error) {
+            throw $error;
+        } catch (\Throwable $error) {
+            Debug::warn('Full warmup additional URL filter failed', ['exception' => get_class($error)]);
+            $candidates = $configuredUrls;
+            $complete = false;
+        }
+        if ($candidates === []) {
+            return ['url_set' => [], 'form_owners' => [], 'complete' => $complete, 'exclusions' => []];
+        }
+
+        $excluded = array_fill_keys(Repository::normalizeManualExclusions($intentInputs['manual_exclusions'] ?? []), true);
+        $existing = array_fill_keys(array_merge($sitemapUrls, $dateArchiveUrls, $paginationUrls), true);
+        $wooCommerceExclusions = self::resolveWooCommercePageExclusions();
+        $urlSet = [];
+        $seen = [];
+        $excludedCount = 0;
+        $excludedSample = [];
+        foreach ($candidates as $candidate) {
+            if ($checkpoint !== null) {
+                $checkpoint();
+            }
+            $canonical = is_string($candidate) ? AdditionalWarmupUrls::canonicalize($candidate) : '';
+            if ($canonical === '' || isset($existing[$canonical]) || isset($seen[$canonical])
+                || !AdditionalWarmupUrls::isCurrentSiteFrontendUrl($canonical)) {
+                continue;
+            }
+            $seen[$canonical] = true;
+
+            $reason = self::additionalUrlExclusionReason($canonical, $excluded, $wooCommerceExclusions);
+            if ($reason !== '') {
+                $excludedCount++;
+                if (count($excludedSample) < 20) {
+                    $excludedSample[] = ['url' => $canonical, 'reason' => $reason];
+                }
+                continue;
+            }
+
+            $urlSet[$canonical] = true;
+        }
+
+        $acceptedOwners = [];
+        foreach ($formOwners as $url => $formId) {
+            $canonical = Sitemap::canonicalizeUrl($url);
+            if (isset($urlSet[$canonical])) {
+                $acceptedOwners[$canonical] = $formId;
+            }
+        }
+
+        return [
+            'url_set' => $urlSet,
+            'form_owners' => $acceptedOwners,
+            'complete' => $complete,
+            'exclusions' => $excludedCount === 0 ? [] : [
+                'excluded_additional_url_count' => $excludedCount,
+                'excluded_additional_urls' => $excludedSample,
+            ],
+        ];
+    }
+
+    /**
+     * Determine why a valid supplemental URL is excluded from preparation.
+     *
+     * @param string $url Valid, canonical supplemental URL.
+     * @param array<string,bool> $manualExclusions Captured manual exclusions.
+     * @param array<string,bool> $wooCommerceExclusions Current excluded WooCommerce pages.
+     * @return string Exclusion reason, or an empty string if eligible.
+     */
+    private static function additionalUrlExclusionReason(
+        string $url,
+        array $manualExclusions,
+        array $wooCommerceExclusions
+    ): string {
+        if (isset($manualExclusions[$url])) {
+            return 'manual_exclusion';
+        }
+        if (self::isWooCommerceEndpoint($url, $wooCommerceExclusions)) {
+            return 'woocommerce_page';
+        }
+
+        $postId = url_to_postid($url);
+        if ($postId <= 0) {
+            return '';
+        }
+
+        $post = get_post($postId);
+        return $post instanceof \WP_Post && is_post_publicly_viewable($post) && $post->post_password === ''
+            ? ''
+            : 'non_public_post';
+    }
+
+    /**
+     * Reject subroutes of the WooCommerce pages already excluded from warmups.
+     *
+     * @param string $url Canonical supplemental URL.
+     * @param array<string,bool> $excludedPages Canonical excluded page URLs.
+     * @return bool Whether the URL is under an excluded WooCommerce page.
+     */
+    private static function isWooCommerceEndpoint(string $url, array $excludedPages): bool
+    {
+        $url = trailingslashit($url);
+        foreach ($excludedPages as $page => $excluded) {
+            if ($excluded && str_starts_with($url, trailingslashit($page))) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -1789,9 +1987,17 @@ final class Runner
      * @param string $userAgent
      * @param string $runMode
      * @param array<string,mixed> $brotliSupport
+     * @param bool $followRedirects Whether the transport may follow redirects.
      * @return array<string,mixed>
      */
-    private static function warmUrl(string $url, int $timeoutSeconds, string $userAgent, string $runMode, array $brotliSupport): array
+    private static function warmUrl(
+        string $url,
+        int $timeoutSeconds,
+        string $userAgent,
+        string $runMode,
+        array $brotliSupport,
+        bool $followRedirects = true
+    ): array
     {
         $requestStart = microtime(true);
         $brotliDefaults = self::brotliDefaults();
@@ -1817,7 +2023,7 @@ final class Runner
         $skipReason = self::targetedBrotliSkipReason($url, $brotliSupport);
 
         if ($skipReason === '') {
-            $brotliResponse = TargetedBrotliTransport::warm($url, $timeoutSeconds, $userAgent);
+            $brotliResponse = TargetedBrotliTransport::warm($url, $timeoutSeconds, $userAgent, $followRedirects);
             if (empty($brotliResponse['ok'])) {
                 $fallbackReason = 'brotli_profile_failed:'
                     . (string) ($brotliResponse['error'] ?? 'wordpress_http_request_unsuccessful');
@@ -1828,13 +2034,15 @@ final class Runner
 
         $urlRejected = ($brotliResponse['error'] ?? '') === 'url_rejected';
         if (!empty($brotliResponse['ok']) || $urlRejected) {
+            $code = (int) ($brotliResponse['code'] ?? 0);
+            $ok = !$urlRejected && ($followRedirects || $code < 300);
             $effectiveMs = (int) round((microtime(true) - $requestStart) * 1000);
             $result = [
                 'url' => $url,
-                'ok' => !$urlRejected,
-                'code' => (int) ($brotliResponse['code'] ?? 0),
+                'ok' => $ok,
+                'code' => $code,
                 'ms' => $effectiveMs,
-                'error' => $urlRejected ? 'url_rejected' : '',
+                'error' => $urlRejected ? 'url_rejected' : ($ok ? '' : 'http_' . $code),
                 'lscache' => (string) ($brotliResponse['lscache'] ?? ''),
                 'lscache_ctrl' => (string) ($brotliResponse['lscache_ctrl'] ?? ''),
                 'lscache_tag' => '',
@@ -1852,10 +2060,10 @@ final class Runner
             ] + $brotliDefaults;
 
             $result['brotli_attempted'] = !empty($brotliResponse['attempted']);
-            $result['brotli_ok'] = !$urlRejected;
+            $result['brotli_ok'] = $ok;
             $result['brotli_code'] = (int) ($brotliResponse['code'] ?? 0);
             $result['brotli_ms'] = (int) ($brotliResponse['ms'] ?? 0);
-            $result['brotli_error'] = (string) ($brotliResponse['error'] ?? '');
+            $result['brotli_error'] = $result['error'];
             $result['brotli_redirects'] = (int) ($brotliResponse['redirects'] ?? 0);
             $result['brotli_final_url'] = (string) ($brotliResponse['final_url'] ?? '');
             $result['brotli_content_encoding'] = (string) ($brotliResponse['content_encoding'] ?? '');
@@ -1904,7 +2112,7 @@ final class Runner
         $wpStart = microtime(true);
         $args = [
             'timeout' => max(1, $timeoutSeconds),
-            'redirection' => 3,
+            'redirection' => $followRedirects ? 3 : 0,
             'headers' => [
                 'Accept' => 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
                 'Accept-Encoding' => 'gzip, deflate',
@@ -1979,7 +2187,7 @@ final class Runner
         $headers = self::normalizeHeaders(wp_remote_retrieve_headers($res));
         $body = (string) wp_remote_retrieve_body($res);
 
-        $ok = ($code >= 200 && $code < 400);
+        $ok = $code >= 200 && $code < ($followRedirects ? 400 : 300);
         $result = [
             'url' => $url,
             'ok' => $ok,

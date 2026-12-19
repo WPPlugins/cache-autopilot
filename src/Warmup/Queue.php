@@ -500,6 +500,7 @@ final class Queue
             if ($stateRemoved > 0) {
                 $state['urls'] = $nextUrls;
                 $state['cursor'] = max(0, $cursor - $removedBeforeCursor);
+                unset($state['additional_url_set'][$canonicalUrl]);
                 $stateChanged = true;
             }
         }
@@ -3235,6 +3236,18 @@ final class Queue
             ? self::normalizeAttemptUrlList($state['urls'] ?? [])
             : self::normalizeUrlList($state['urls'] ?? []);
         $state['trusted_set'] = self::normalizeTrustedSet($state['trusted_set'] ?? []);
+        if (isset($state['additional_url_set'])) {
+            $state['additional_url_set'] = $state['mode'] === 'full' && is_array($state['additional_url_set'])
+                ? array_filter(
+                    $state['additional_url_set'],
+                    static fn($admitted, $url): bool => $admitted === true && is_string($url),
+                    ARRAY_FILTER_USE_BOTH
+                )
+                : [];
+            if ($state['additional_url_set'] === []) {
+                unset($state['additional_url_set']);
+            }
+        }
         $state['fluent_forms_standalone_urls'] = self::normalizeStandaloneForms($state['fluent_forms_standalone_urls'] ?? []);
         if (isset($state['fluent_forms_skipped_attempts'])) {
             $state['fluent_forms_skipped_attempts'] = array_intersect_key(
@@ -3660,6 +3673,7 @@ final class Queue
         $triggerFamily = self::normalizeTriggerFamily($trigger);
         $sitemaps = Repository::getSitemaps();
         $manualExclusions = Repository::getManualExclusions();
+        $additionalUrls = Repository::getAdditionalUrls();
         $postTypeOrder = Repository::normalizePostTypeOrderArray(Repository::get('priorities.post_type_order'));
         $priorityPageIds = Repository::normalizePriorityPageIdsArray(Repository::get('priorities.priority_pages'));
         $languageAdapter = AdapterFactory::create();
@@ -3716,6 +3730,11 @@ final class Queue
             ]),
             'trigger_family' => self::hashIntentValue($triggerFamily),
         ];
+
+        if ($additionalUrls !== []) {
+            $intentInputs['additional_urls'] = $additionalUrls;
+            $intentHashes['additional_urls'] = self::hashIntentValue($additionalUrls);
+        }
 
         return [
             'intent_inputs' => $intentInputs,

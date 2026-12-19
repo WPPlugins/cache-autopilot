@@ -474,8 +474,9 @@ final class Logger
         }
         $args[] = $runId;
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- Identifiers and values use placeholders. A late worker must not overwrite a stopped run.
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- This atomic update must reject stopped runs. The loop adds two arguments for every generated placeholder pair.
         $updated = $wpdb->query($wpdb->prepare(
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Assignment fragments contain only %i and literal %s or %d placeholders; all identifiers and values are passed as arguments.
             "UPDATE %i SET " . implode(', ', $assignments) . " WHERE run_id = %s AND status <> 'stopped'",
             $args
         ));

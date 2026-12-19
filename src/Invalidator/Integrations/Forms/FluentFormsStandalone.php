@@ -49,9 +49,10 @@ final class FluentFormsStandalone
      *
      * @param string $url Exact pretty URL, or its ECW-canonical equivalent.
      * @param int $formId Form that supplied the candidate.
+     * @param bool $fullDiscovery Whether shared cache eligibility must survive dynamic state changes.
      * @return bool
      */
-    public static function isWarmable(string $url, int $formId): bool
+    public static function isWarmable(string $url, int $formId, bool $fullDiscovery = false): bool
     {
         if ($formId <= 0 || !self::isPrettyUrl($url)) {
             return false;
@@ -61,7 +62,9 @@ final class FluentFormsStandalone
             $state = FluentFormsState::readRoute($formId);
             $current = self::ownedUrl($formId, $state);
             return $current !== '' && !empty($state['pretty_rewrite_owned'])
-                && self::urlKey($current) === self::urlKey($url) && self::allowsGuest($formId, $state);
+                && self::urlKey($current) === self::urlKey($url)
+                && (!$fullDiscovery || self::allowsSharedGuestCache($state))
+                && self::allowsGuest($formId, $state);
         } catch (Throwable $error) {
             Debug::warn('Fluent Forms warmup eligibility could not be checked', [
                 'form_id' => $formId,
@@ -69,6 +72,35 @@ final class FluentFormsStandalone
             ]);
             return false;
         }
+    }
+
+    /**
+     * Return deterministic public form routes eligible for automatic full warmup.
+     *
+     * @param callable():void|null $checkpoint Preparation lease checkpoint.
+     * @return iterable<string,int> Pretty URL to form ID.
+     */
+    public static function fullWarmupRoutes(?callable $checkpoint): iterable
+    {
+        foreach (FluentFormsState::standaloneRoutes($checkpoint) as $id => $state) {
+            $url = self::ownedUrl($id, $state);
+            if ($url !== '' && !empty($state['pretty_rewrite_owned']) && self::allowsSharedGuestCache($state)
+                && self::allowsGuest($id, $state)) {
+                yield $url => $id;
+            }
+        }
+    }
+
+    /**
+     * Require stable eligibility unless cache expiry can be tied to the restriction.
+     *
+     * @param array<string,mixed> $state Current persisted route state.
+     * @return bool Whether automatic shared guest warmup is appropriate.
+     */
+    private static function allowsSharedGuestCache(array $state): bool
+    {
+        return !filter_var($state['schedule']['enabled'] ?? false, FILTER_VALIDATE_BOOLEAN)
+            && !filter_var($state['entry_limit']['enabled'] ?? false, FILTER_VALIDATE_BOOLEAN);
     }
 
     /**
@@ -172,8 +204,17 @@ final class FluentFormsStandalone
             $start = strtotime((string) ($schedule['start'] ?? ''));
             $end = strtotime((string) ($schedule['end'] ?? ''));
             $days = $schedule['selectedDays'] ?? [];
-            if ($now < $start || $now >= $end || (is_array($days) && $days !== [] && !in_array(date('l', $now), $days, true))) {
+            if ($now < $start || $now >= $end) {
                 return false;
+            }
+            if (is_array($days) && $days !== []) {
+                // Fluent Forms uses the PHP timezone and English weekday names.
+                $weekday = (new \DateTimeImmutable('@' . $now))
+                    ->setTimezone(new \DateTimeZone(date_default_timezone_get()))
+                    ->format('l');
+                if (!in_array($weekday, $days, true)) {
+                    return false;
+                }
             }
         }
 

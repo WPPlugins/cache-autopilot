@@ -29,7 +29,7 @@ export function NextTextControl({ label, help, value, onChange, placeholder }) {
     );
 }
 
-export function NextTextareaControl({ label, help, value, onChange, rows = 6 }) {
+export function NextTextareaControl({ label, help, value, onChange, rows = 6, isInvalid }) {
     return (
         <TextareaControl
             label={label}
@@ -37,6 +37,7 @@ export function NextTextareaControl({ label, help, value, onChange, rows = 6 }) 
             value={value}
             onChange={onChange}
             rows={rows}
+            aria-invalid={isInvalid || undefined}
         />
     );
 }

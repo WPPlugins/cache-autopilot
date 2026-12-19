@@ -5,6 +5,7 @@ namespace Ekesto\CacheWarmup\Settings;
 
 use Ekesto\CacheAutopilot\PluginMetadata;
 use Ekesto\CacheAutopilot\Support\ExportFilename;
+use Ekesto\CacheWarmup\AdditionalWarmupUrls;
 use Ekesto\CacheWarmup\Core\TriggerReasonResolver;
 use Ekesto\CacheWarmup\Logger;
 use Ekesto\CacheWarmup\Multilingual\AdapterFactory;
@@ -231,12 +232,24 @@ final class RestController
      * Persist sanitized settings payload.
      *
      * @param mixed $request REST request object.
-     * @return \WP_REST_Response Settings response.
+     * @return \WP_REST_Response|\WP_Error Settings response or validation error.
      */
     public static function restSaveSettings($request)
     {
         $params = $request->get_json_params();
         $raw = $params[Settings::OPTION] ?? [];
+        $general = $raw['general'] ?? [];
+        if (is_array($general) && array_key_exists('additional_urls', $general)) {
+            $lineErrors = self::validateAdditionalUrlText($general['additional_urls']);
+            if ($lineErrors !== []) {
+                return new \WP_Error(
+                    'invalid_additional_warmup_urls',
+                    __('Check the Additional Warmup URLs.', 'cache-autopilot'),
+                    ['status' => 400, 'line_errors' => $lineErrors]
+                );
+            }
+        }
+
         $beforeSitemaps = Repository::getSitemaps();
 
         $sanitized = Repository::sanitizeOption($raw);
@@ -254,6 +267,33 @@ final class RestController
         $settings = Repository::all();
         $response = new \WP_REST_Response([Settings::OPTION => $settings], 200);
         return self::applyRestNoCache($response);
+    }
+
+    /**
+     * Validate the textarea before saving any settings or scheduling sitemap work.
+     *
+     * @param mixed $value Raw textarea value.
+     * @return list<string> Validation errors with the original line numbers.
+     */
+    private static function validateAdditionalUrlText($value): array
+    {
+        if (!is_string($value)) {
+            return [__('Enter one additional warmup URL per line as text.', 'cache-autopilot')];
+        }
+
+        $errors = [];
+        foreach (Repository::parseAdditionalUrlLines($value) as $line => $url) {
+            $canonical = AdditionalWarmupUrls::canonicalize($url);
+            if ($canonical === '' || !AdditionalWarmupUrls::isCurrentSiteFrontendUrl($canonical)) {
+                $errors[] = sprintf(
+                    /* translators: %d: Line number in the Additional Warmup URLs field. */
+                    __('Line %d must be a frontend URL on this site without a query string or fragment.', 'cache-autopilot'),
+                    $line
+                );
+            }
+        }
+
+        return $errors;
     }
 
     /**

@@ -4,15 +4,19 @@ import { NextToggleControl, NextTextareaControl } from "../components/NextContro
 import CustomSection from "../components/CustomSection";
 
 const CACHE_WARMUP_DOCS_URL = "https://wpcacheautopilot.com/docs/cache-warmup/";
+const ADDITIONAL_URLS_FILTER_DOCS_URL = "https://wpcacheautopilot.com/docs/developer-reference/#filter-ekesto_cw_full_warmup_additional_urls";
 const WARMUP_PANEL_HELP_URLS = {
     general: `${CACHE_WARMUP_DOCS_URL}#general`,
     sitemaps: `${CACHE_WARMUP_DOCS_URL}#sitemaps`,
+    warmupUrls: `${CACHE_WARMUP_DOCS_URL}#warmup-urls`,
 };
 
 export default function WarmupTab({
     options,
     setOptions,
     savedSitemapUrls = [],
+    additionalUrlErrors = [],
+    onEditAdditionalUrls,
     onRunFullWarmup,
     runFullBusy = false,
     runFullDisabled = false,
@@ -76,7 +80,6 @@ export default function WarmupTab({
             <CustomSection
                 title={__("Sitemaps", "cache-autopilot")}
                 helpUrl={WARMUP_PANEL_HELP_URLS.sitemaps}
-                columns={2}
             >
                 <div>
                     <NextTextareaControl
@@ -89,7 +92,7 @@ export default function WarmupTab({
                         onChange={(value) =>
                             updateGeneralField("sitemaps", value)
                         }
-                        rows={6}
+                        rows={4}
                     />
                     {savedSitemapUrls.length > 0 && (
                         <div className='ecw-sitemap-preview mt-md'>
@@ -125,13 +128,53 @@ export default function WarmupTab({
                         </div>
                     )}
                 </div>
+            </CustomSection>
+
+            <CustomSection
+                title={__("Warmup URLs", "cache-autopilot")}
+                helpUrl={WARMUP_PANEL_HELP_URLS.warmupUrls}
+                columns={2}
+            >
+                <div>
+                    <NextTextareaControl
+                        label={__("Additional URLs", "cache-autopilot")}
+                        help={(
+                            <>
+                                {__(
+                                    "Include URLs outside your XML sitemaps in every full warmup. One URL per line.",
+                                    "cache-autopilot",
+                                )}
+                                {additionalUrlErrors.length > 0 && (
+                                    <span role="alert">
+                                        {additionalUrlErrors.map((message) => (
+                                            <span key={message}><br />{message}</span>
+                                        ))}
+                                    </span>
+                                )}
+                            </>
+                        )}
+                        value={general.additional_urls || ""}
+                        onChange={(value) => {
+                            updateGeneralField("additional_urls", value);
+                            onEditAdditionalUrls();
+                        }}
+                        isInvalid={additionalUrlErrors.length > 0}
+                    />
+                    <div className='ecw-sitemap-preview mt-md'>
+                        <a
+                            href={ADDITIONAL_URLS_FILTER_DOCS_URL}
+                            target='_blank'
+                            rel='noopener noreferrer'
+                            className='ecw-sitemap-preview__link'
+                        >
+                            {__("Add URLs dynamically ↗", "cache-autopilot")}
+                        </a>
+                    </div>
+                </div>
                 <NextTextareaControl
-                    rows={6}
                     value={general.manual_urls || ""}
-                    onChange={(value) =>
-                        updateGeneralField("manual_urls", value)
-                    }
-                    label={__("Manual URL Exclusions", "cache-autopilot")}
+                    onChange={(value) => updateGeneralField("manual_urls", value)}
+                    label={__("URL Exclusions", "cache-autopilot")}
                     help={__(
                         "One URL per line. These URLs are skipped during warmup.",
                         "cache-autopilot",

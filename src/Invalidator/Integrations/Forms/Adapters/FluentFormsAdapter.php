@@ -116,6 +116,7 @@ final class FluentFormsAdapter implements FormAdapterInterface, FormIdentifierAl
 
         if ($this->titleCollation === null) {
             // The title column can differ from the connection and WordPress defaults.
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Read current column metadata once per table in this adapter's request-local cache.
             $this->titleCollation = (string) $wpdb->get_var($wpdb->prepare(
                 'SHOW FULL COLUMNS FROM %i WHERE `Field` = %s',
                 $table,
@@ -129,9 +130,12 @@ final class FluentFormsAdapter implements FormAdapterInterface, FormIdentifierAl
         $charset = explode('_', $collation, 2)[0];
         $prefixLength = strlen(self::TITLE_PREFIX);
         // Use the column collation even after a rename or deletion removes the original row value.
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- MySQL applies the column's comparison rules; the result is cached on this request-local adapter.
         $matches = (string) $wpdb->get_var($wpdb->prepare(
-            "SELECT CONVERT(%s USING {$charset}) COLLATE {$collation} = %s",
+            'SELECT CONVERT(%s USING %i) COLLATE %i = %s',
             substr($alias, $prefixLength),
+            $charset,
+            $collation,
             substr($reference, $prefixLength)
         )) === '1';
 

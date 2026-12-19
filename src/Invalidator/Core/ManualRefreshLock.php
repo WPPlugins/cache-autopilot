@@ -38,9 +38,11 @@ final class ManualRefreshLock
         }
 
         try {
+            // phpcs:ignore WordPress.DB.RestrictedFunctions.mysql_mysqli_thread_id -- Capture the identity of the exact MySQLi session that attempts the lock.
             $sessionId = (string) mysqli_thread_id($connection);
             $name = self::name((string) DB_NAME, $wpdb->options);
             $result = self::query($connection, "SELECT GET_LOCK('$name', 0)");
+            // phpcs:ignore WordPress.DB.RestrictedFunctions.mysql_mysqli_thread_id -- Confirm that lock acquisition did not change the server session.
             if ($sessionId === '0' || (string) mysqli_thread_id($connection) !== $sessionId) {
                 return 'refresh_guard_unavailable';
             }
@@ -67,6 +69,7 @@ final class ManualRefreshLock
     public function isOwned(): bool
     {
         try {
+            // phpcs:ignore WordPress.DB.RestrictedFunctions.mysql_mysqli_thread_id -- Ownership is valid only on the original server session.
             return !$this->released && (string) mysqli_thread_id($this->connection) === $this->sessionId
                 && self::query($this->connection, "SELECT IS_USED_LOCK('$this->name')") === $this->sessionId;
         } catch (\Throwable) {
@@ -87,6 +90,7 @@ final class ManualRefreshLock
         $this->released = true;
 
         try {
+            // phpcs:ignore WordPress.DB.RestrictedFunctions.mysql_mysqli_thread_id -- A replacement session must never release this lock.
             if ((string) mysqli_thread_id($this->connection) === $this->sessionId) {
                 self::query($this->connection, "SELECT RELEASE_LOCK('$this->name')");
             }
@@ -116,6 +120,7 @@ final class ManualRefreshLock
      */
     private static function query(\mysqli $connection, string $query): ?string
     {
+        // phpcs:ignore WordPress.DB.RestrictedFunctions.mysql_mysqli_query -- wpdb can reconnect and replay a query. Advisory locks must stay on the original session.
         $result = mysqli_query($connection, $query);
         if (!$result instanceof \mysqli_result) {
             return null;

@@ -16,6 +16,14 @@ final class AdminBarAction
 {
     public const TOGGLE_ACTION = 'ekesto_cache_warmup_toggle_enabled';
 
+    private const CONFIRMATION_HTML = [
+        'p' => [],
+        'form' => ['method' => true, 'action' => true],
+        'input' => ['type' => true, 'name' => true, 'value' => true],
+        'button' => ['type' => true, 'class' => true],
+        'a' => ['href' => true],
+    ];
+
     /**
      * Handle admin-post request for toggling warmup enabled/paused state.
      *
@@ -29,13 +37,16 @@ final class AdminBarAction
 
         nocache_headers();
         do_action('litespeed_control_set_nocache', 'Cache Warmup toolbar toggle');
-        $method = $_SERVER['REQUEST_METHOD'] ?? '';
+        $method = self::requestMethod();
         if (!in_array($method, ['GET', 'HEAD', 'POST'], true)) {
             wp_die(esc_html__('Method not allowed.', 'cache-autopilot'), '', ['response' => 405]);
         }
 
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- GET only renders a confirmation; POST verifies the form nonce before writing.
-        $target = $method === 'POST' ? ($_POST['enabled'] ?? null) : ($_GET['enabled'] ?? null);
+        // phpcs:disable WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Validate the exact token below. GET and HEAD only render; POST verifies the nonce before writing.
+        $target = $method === 'POST'
+            ? (isset($_POST['enabled']) && is_string($_POST['enabled']) ? wp_unslash($_POST['enabled']) : '')
+            : (isset($_GET['enabled']) && is_string($_GET['enabled']) ? wp_unslash($_GET['enabled']) : '');
+        // phpcs:enable WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
         if (!in_array($target, ['0', '1'], true)) {
             wp_die(esc_html__('Choose whether to pause or enable warmup.', 'cache-autopilot'), '', ['response' => 400]);
         }
@@ -63,7 +74,7 @@ final class AdminBarAction
             . '<input type="hidden" name="enabled" value="' . esc_attr($target) . '">'
             . wp_nonce_field(self::TOGGLE_ACTION, '_wpnonce', false, false)
             . '<p><button type="submit" class="button button-primary">' . esc_html($title) . '</button></p></form>';
-        wp_die($form, esc_html($title), ['response' => 200]);
+        wp_die(wp_kses($form, self::CONFIRMATION_HTML), esc_html($title), ['response' => 200]);
     }
 
     /**
@@ -79,7 +90,7 @@ final class AdminBarAction
 
         nocache_headers();
         do_action('litespeed_control_set_nocache', 'Cache Warmup manual refresh');
-        $method = $_SERVER['REQUEST_METHOD'] ?? '';
+        $method = self::requestMethod();
         if ($method === 'POST') {
             $nonce = isset($_POST['_wpnonce']) && is_string($_POST['_wpnonce'])
                 ? sanitize_text_field(wp_unslash($_POST['_wpnonce'])) : '';
@@ -103,6 +114,17 @@ final class AdminBarAction
     }
 
     /**
+     * Read the exact HTTP method for the handlers' strict allowlists.
+     *
+     * @return string
+     */
+    private static function requestMethod(): string
+    {
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- The handlers compare exact method tokens and reject anything else.
+        return isset($_SERVER['REQUEST_METHOD']) && is_string($_SERVER['REQUEST_METHOD']) ? wp_unslash($_SERVER['REQUEST_METHOD']) : '';
+    }
+
+    /**
      * Render the fallback form or the result of a previous submission.
      *
      * @return void
@@ -123,7 +145,7 @@ final class AdminBarAction
                 $message .= '<p><a href="' . esc_url(AdminPage::settingsPageUrl(['tab' => 'logging']) . '#logging') . '">'
                     . esc_html__('Show log', 'cache-autopilot') . '</a></p>';
             }
-            wp_die($message, esc_html($title), ['response' => 200]);
+            wp_die(wp_kses($message, self::CONFIRMATION_HTML), esc_html($title), ['response' => 200]);
             return;
         }
 
@@ -132,6 +154,6 @@ final class AdminBarAction
             . '<input type="hidden" name="action" value="' . esc_attr(ManualRefresh::ADMIN_POST_ACTION) . '">'
             . wp_nonce_field(ManualRefresh::ADMIN_POST_ACTION, '_wpnonce', false, false)
             . '<p><button type="submit" class="button button-primary">' . esc_html($title) . '</button></p></form>';
-        wp_die($form, esc_html($title), ['response' => 200]);
+        wp_die(wp_kses($form, self::CONFIRMATION_HTML), esc_html($title), ['response' => 200]);
     }
 }
